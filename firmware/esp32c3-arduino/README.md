@@ -46,6 +46,10 @@ The firmware exposes the following metrics for monitoring:
 
 ## Getting Started
 
+For scheduling issues, refactor options, and the open-source status of alternative runtimes, see the [firmware review and refactor proposal](../../docs/firmware-refactor.md).
+
+The [Zephyr native simulator](zephyr-sim/README.md) runs the clock logic, admin UI, SVG clock preview and metrics on a Linux laptop without physical display output.
+
 1. Flash the firmware to your ESP32-C3
 2. Connect to the WiFiManager AP (SSID is based on device MAC)
 3. Configure your clock settings via the web portal

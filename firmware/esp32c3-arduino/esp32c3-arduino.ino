@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFiManager.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include "esp_sntp.h"
 #include <time.h>
 #include <math.h>
@@ -63,11 +64,12 @@ enum typeOperationMode {
 #define DISPLAY_MODE_TIME 1
 #define DISPLAY_MODE_DATE 2
 #define DISPLAY_MODE_DATETIME 3
+#define DISPLAY_BLANK_STATE 0x787878787878ULL
 
-int configDisplayModesEnabled = 1;
 int displayModeCurrent = 1;
 
 WiFiManager wm;
+bool littleFsMounted = false;
 
 const char displayModesCombobox[] = R"(
 <br/>
@@ -186,6 +188,10 @@ volatile unsigned long displayTaskIterationsCount = 0;
 volatile unsigned long configBlendingDuration = 0;
 volatile unsigned long ntpSyncCount = 0;
 volatile unsigned long wifiManagerProcessCount = 0;
+volatile unsigned long displayStaticWriteCount = 0;
+volatile unsigned long displayDimmedWriteCount = 0;
+volatile unsigned long displayBlendedWriteCount = 0;
+volatile uint64_t displayDesiredState = DISPLAY_BLANK_STATE;
 
 void IRAM_ATTR timeavailable(struct timeval *t) {
     ntpSyncCount++;
@@ -201,7 +207,7 @@ void IRAM_ATTR timeavailable(struct timeval *t) {
 
 
 // --- State ---
-uint64_t STATE_PREVIOUS = 0x787878787878ULL;
+uint64_t STATE_PREVIOUS = DISPLAY_BLANK_STATE;
 int STATE_REFRESH_MODE = 0;
 
 // --- Helper Functions ---
@@ -322,6 +328,8 @@ bool isNtpStale() {
 
 void handleMetrics(){
     String buf = "";
+    char stateHex[17];
+    snprintf(stateHex, sizeof(stateHex), "%012llx", (unsigned long long)displayDesiredState);
 
 
     buf += "nixie_sketch_size_bytes ";
@@ -401,6 +409,50 @@ void handleMetrics(){
     buf += displayTaskIterationsCount;
     buf += "\n";
 
+    buf += "nixie_display_refresh_mode ";
+    buf += STATE_REFRESH_MODE;
+    buf += "\n";
+
+    buf += "nixie_display_mode ";
+    buf += displayModeCurrent;
+    buf += "\n";
+
+    buf += "nixie_display_dimming_duty_cycle ";
+    buf += configDimmingDutyCycle;
+    buf += "\n";
+
+    buf += "nixie_display_dimming_start_hour ";
+    buf += configDimmingStart;
+    buf += "\n";
+
+    buf += "nixie_display_dimming_end_hour ";
+    buf += configDimmingEnd;
+    buf += "\n";
+
+    buf += "nixie_display_blending_duration_ms ";
+    buf += configBlendingDuration;
+    buf += "\n";
+
+    buf += "nixie_display_hour_format ";
+    buf += configHourFormat;
+    buf += "\n";
+
+    buf += "nixie_display_static_write_count ";
+    buf += displayStaticWriteCount;
+    buf += "\n";
+
+    buf += "nixie_display_dimmed_write_count ";
+    buf += displayDimmedWriteCount;
+    buf += "\n";
+
+    buf += "nixie_display_blended_write_count ";
+    buf += displayBlendedWriteCount;
+    buf += "\n";
+
+    buf += "nixie_display_desired_state_info{state=\"";
+    buf += stateHex;
+    buf += "\"} 1\n";
+
     if (bootTimestamp > 0) {
         buf += "nixie_boot_timestamp_seconds ";
         buf += bootTimestamp;
@@ -412,105 +464,162 @@ void handleMetrics(){
     buf += "\n";
 
     buf += "nixie_littlefs_total_bytes ";
-    buf += LittleFS.totalBytes();
+    buf += littleFsMounted ? LittleFS.totalBytes() : 0;
     buf += "\n";
 
     buf += "nixie_littlefs_used_bytes ";
-    buf += LittleFS.usedBytes();
+    buf += littleFsMounted ? LittleFS.usedBytes() : 0;
     buf += "\n";
 
     wm.server->send(200, "text/plain", buf);
 }
 
-unsigned char timeserver[63] = {'\0'};
-unsigned char timezone[30] = {'\0'};
+void registerWebRoutes() {
+    if (wm.server) {
+        wm.server->on("/metrics", handleMetrics);
+    }
+}
+
+char timeserver[63] = {'\0'};
+char timezone[30] = {'\0'};
 bool ntp_started = false;
+bool softApDisabledAfterStaConnect = false;
+
+bool readConfigFile(const char *path, char *buffer, size_t bufferSize) {
+    if (!littleFsMounted) {
+        return false;
+    }
+
+    if (bufferSize == 0) {
+        return false;
+    }
+
+    File file = LittleFS.open(path, "r");
+    if (!file) {
+        return false;
+    }
+
+    size_t readBytes = file.readBytes(buffer, bufferSize - 1);
+    buffer[readBytes] = '\0';
+    file.close();
+    return readBytes > 0;
+}
+
+int clampInt(int value, int lower, int upper) {
+    if (value < lower) return lower;
+    if (value > upper) return upper;
+    return value;
+}
+
+bool isTimeSynced() {
+    return lastNtpSyncTimestamp > 0;
+}
+
+void disableSoftApWhenStationConnected() {
+    if (WiFi.status() != WL_CONNECTED) {
+        softApDisabledAfterStaConnect = false;
+        return;
+    }
+
+    if (wm.getConfigPortalActive()) {
+        Serial.println("Station connected, switching config portal to web portal");
+        wm.stopConfigPortal();
+        wm.startWebPortal();
+        registerWebRoutes();
+        softApDisabledAfterStaConnect = true;
+        return;
+    }
+
+    if (softApDisabledAfterStaConnect || !(WiFi.getMode() & WIFI_AP)) {
+        return;
+    }
+
+    Serial.println("Station connected, disabling AP mode");
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    softApDisabledAfterStaConnect = true;
+}
 
 int loadClockConfig() {
-  File file = LittleFS.open("/timezone", "r");
-  if (!file) { return 1; }
-  if (!file.read(timezone, sizeof(timezone))) { return 2; }
-
-  file = LittleFS.open("/timeserver", "r");
-  if (!file) { return 3; }
-  if (!file.read(timeserver, sizeof(timeserver))) { return 4; }
+  if (!readConfigFile("/timezone", timezone, sizeof(timezone))) { return 1; }
+  if (!readConfigFile("/timeserver", timeserver, sizeof(timeserver))) { return 2; }
 
   if (!ntp_started) {
     Serial.print("Using time server: ");
-    Serial.println((const char*)timeserver);
-    configTime(0, 0, (const char*)timeserver);
+    Serial.println(timeserver);
+    configTime(0, 0, timeserver);
     ntp_started = true;
   } else {
-    Serial.print("NTP already started, reset to apply new time server");
-
+    Serial.println("NTP already started, reset to apply new time server");
   }
 
   Serial.print("Using timezone: ");
-  Serial.println((const char*)timezone);
-  setenv("TZ", (const char*)timezone, 1);
+  Serial.println(timezone);
+  setenv("TZ", timezone, 1);
   tzset();
 
 
-  unsigned char modes[1] = {'\0'};
-  file = LittleFS.open("/modes", "r");
-  if (!file) { return 5; }
-  if (!file.read(modes, sizeof(modes))) { return 6; }
-  displayModeCurrent = atoi((const char*)modes);
+  char modes[3] = {'\0'};
+  if (!readConfigFile("/modes", modes, sizeof(modes))) { return 3; }
+  displayModeCurrent = atoi(modes);
+  if (displayModeCurrent < DISPLAY_MODE_TIME || displayModeCurrent > DISPLAY_MODE_DATETIME) {
+    displayModeCurrent = DISPLAY_MODE_TIME;
+  }
   Serial.print("Enabled display modes:");
-  if (displayModeCurrent & DISPLAY_MODE_DATE) {
+  if (displayModeCurrent == DISPLAY_MODE_DATE || displayModeCurrent == DISPLAY_MODE_DATETIME) {
     Serial.print(" DATE");
   }
-  if (displayModeCurrent & DISPLAY_MODE_TIME) {
+  if (displayModeCurrent == DISPLAY_MODE_TIME || displayModeCurrent == DISPLAY_MODE_DATETIME) {
     Serial.print(" TIME");
   }
   Serial.println();
 
-  unsigned char bufDimming[10] = {'\0'};
-  file = LittleFS.open("/dimming", "r");
-  if (!file) { return 7; }
-  if (!file.read(bufDimming, sizeof(bufDimming))) { return 8; }
-  configDimmingDutyCycle = atoi((const char*)bufDimming); // ensure integer
+  char bufDimming[10] = {'\0'};
+  if (!readConfigFile("/dimming", bufDimming, sizeof(bufDimming))) { return 4; }
+  configDimmingDutyCycle = clampInt(atoi(bufDimming), 500, 32767);
   Serial.print("Night time dimming duty cycle: ");
   Serial.println(configDimmingDutyCycle);
 
-  unsigned char bufBlending[10] = {'\0'};
-  file = LittleFS.open("/blending_duration", "r");
-  if (file && file.read(bufBlending, sizeof(bufBlending))) {
-      configBlendingDuration = atoi((const char*)bufBlending);
+  char bufBlending[10] = {'\0'};
+  if (readConfigFile("/blending_duration", bufBlending, sizeof(bufBlending))) {
+      configBlendingDuration = clampInt(atoi(bufBlending), 0, 400);
       Serial.print("Blending duration (ms): ");
       Serial.println(configBlendingDuration);
   }
 
-  unsigned char bufDimmingStart[4] = {'\0'};
-  file = LittleFS.open("/dimming_start", "r");
-  if (file && file.read(bufDimmingStart, sizeof(bufDimmingStart))) {
-    configDimmingStart = atoi((const char*)bufDimmingStart);
+  char bufDimmingStart[4] = {'\0'};
+  if (readConfigFile("/dimming_start", bufDimmingStart, sizeof(bufDimmingStart))) {
+    configDimmingStart = clampInt(atoi(bufDimmingStart), 0, 23);
     Serial.print("Dimming start hour: ");
     Serial.println(configDimmingStart);
   }
 
-  unsigned char bufDimmingEnd[4] = {'\0'};
-  file = LittleFS.open("/dimming_end", "r");
-  if (file && file.read(bufDimmingEnd, sizeof(bufDimmingEnd))) {
-    configDimmingEnd = atoi((const char*)bufDimmingEnd);
+  char bufDimmingEnd[4] = {'\0'};
+  if (readConfigFile("/dimming_end", bufDimmingEnd, sizeof(bufDimmingEnd))) {
+    configDimmingEnd = clampInt(atoi(bufDimmingEnd), 0, 23);
     Serial.print("Dimming end hour: ");
     Serial.println(configDimmingEnd);
   }
 
-  unsigned char bufHourFormat[4] = {'\0'};
-  file = LittleFS.open("/hour_format", "r");
-  if (file && file.read(bufHourFormat, sizeof(bufHourFormat))) {
-        configHourFormat = atoi((const char*)bufHourFormat); // 12 or 24
-        Serial.print("Hour format: ");
-        Serial.println(configHourFormat);
-    } else {
-        configHourFormat = 12; // default
-    }
+  char bufHourFormat[4] = {'\0'};
+  if (readConfigFile("/hour_format", bufHourFormat, sizeof(bufHourFormat))) {
+    configHourFormat = atoi(bufHourFormat);
+  }
+  if (configHourFormat != 12 && configHourFormat != 24) {
+    configHourFormat = 12;
+  }
+  Serial.print("Hour format: ");
+  Serial.println(configHourFormat);
 
   return 0;
 }
 
 void saveParamsCallback() {
+    if (!littleFsMounted) {
+        Serial.println("LittleFS is not mounted, cannot save configuration");
+        return;
+    }
+
     File file = LittleFS.open("/timezone", "w");
     Serial.println("Saving timezone: " + String(paramTimezone.getValue()));
     file.print(paramTimezone.getValue());
@@ -520,7 +629,7 @@ void saveParamsCallback() {
     Serial.println("Saving dimming duty cycle: " + String(paramDimmingDutyCycle.getValue()));
     file.print(paramDimmingDutyCycle.getValue()); // save as integer string
     file.close();
-    configDimmingDutyCycle = atoi(paramDimmingDutyCycle.getValue()); // update runtime value
+    configDimmingDutyCycle = clampInt(atoi(paramDimmingDutyCycle.getValue()), 500, 32767);
 
     file = LittleFS.open("/modes", "w");
     file.print(paramDisplayMode.getValue());
@@ -529,17 +638,17 @@ void saveParamsCallback() {
     file = LittleFS.open("/blending_duration", "w");
     file.print(paramBlendingDuration.getValue());
     file.close();
-    configBlendingDuration = atoi(paramBlendingDuration.getValue());
+    configBlendingDuration = clampInt(atoi(paramBlendingDuration.getValue()), 0, 400);
 
     file = LittleFS.open("/dimming_start", "w");
     file.print(paramDimmingStart.getValue());
     file.close();
-    configDimmingStart = atoi(paramDimmingStart.getValue());
+    configDimmingStart = clampInt(atoi(paramDimmingStart.getValue()), 0, 23);
 
     file = LittleFS.open("/dimming_end", "w");
     file.print(paramDimmingEnd.getValue());
     file.close();
-    configDimmingEnd = atoi(paramDimmingEnd.getValue());
+    configDimmingEnd = clampInt(atoi(paramDimmingEnd.getValue()), 0, 23);
 
     file = LittleFS.open("/timeserver", "w");
     Serial.println("Saving timeserver: " + String(paramNetworkTimeServer.getValue()));
@@ -551,6 +660,9 @@ void saveParamsCallback() {
     file.print(paramHourFormat.getValue());
     file.close();
     configHourFormat = atoi(paramHourFormat.getValue());
+    if (configHourFormat != 12 && configHourFormat != 24) {
+        configHourFormat = 12;
+    }
 
     loadClockConfig();
 }
@@ -564,16 +676,21 @@ int ps = 0;
 void DisplayTask(void *pvParameters) {
     const TickType_t interval = pdMS_TO_TICKS(1000 / CONFIG_REFRESH_RATE);
     TickType_t xLastWakeTime = xTaskGetTickCount();
+    bool blendActive = false;
+    uint64_t blendFrom = DISPLAY_BLANK_STATE;
+    uint64_t blendTo = DISPLAY_BLANK_STATE;
+    unsigned long blendStartMs = 0;
     for (;;) {
         struct tm timeinfo;
         time_t now = time(nullptr);
         localtime_r(&now, &timeinfo);
 
         int h = timeinfo.tm_hour;
-        int m = timeinfo.tm_min;
         int s = timeinfo.tm_sec;
+        bool timeSynced = isTimeSynced();
 
-        int subsec = millis() % 1000;
+        unsigned long nowMs = millis();
+        int subsec = nowMs % 1000;
 
         // At second change calibrate CPU milliseconds offset
         if (ps != 0 && s != ps) {
@@ -588,7 +705,7 @@ void DisplayTask(void *pvParameters) {
             Serial.printf("%02d:%02d:%02d ", timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
 
             Serial.print("Seconds since last NTP sync: ");
-            Serial.print(now - lastNtpSyncTimestamp); Serial.print(" ");
+            Serial.print(timeSynced ? now - lastNtpSyncTimestamp : -1); Serial.print(" ");
 
             Serial.print("Display mode: ");
             bool showing_date = false;
@@ -607,7 +724,7 @@ void DisplayTask(void *pvParameters) {
             }
 
             Serial.print("Rendering mode: ");
-            if (configDimmingDutyCycle < 32767 && (timeinfo.tm_hour >= configDimmingStart || timeinfo.tm_hour < configDimmingEnd)) {
+            if (timeSynced && configDimmingDutyCycle < 32767 && (timeinfo.tm_hour >= configDimmingStart || timeinfo.tm_hour < configDimmingEnd)) {
                 Serial.print("DIMMING");
             } else if (configBlendingDuration > 0) {
                 Serial.print("BLENDING");
@@ -621,7 +738,6 @@ void DisplayTask(void *pvParameters) {
         subsec = (1000 + subsec - calibration) % 1000;
 
         uint64_t current = 0;
-        uint64_t prev = STATE_PREVIOUS;
 
         // Select display mode
         switch (displayModeCurrent) {
@@ -647,9 +763,8 @@ void DisplayTask(void *pvParameters) {
         // If NTP is stale, blink all digits and colons
         if (isNtpStale()) {
             if (subsec >= 500) {
-                current = 0x787878787878ULL;
+                current = DISPLAY_BLANK_STATE;
             }
-            prev = current;
         } else {
             // Determine if date is currently shown
             bool showing_date = false;
@@ -668,51 +783,64 @@ void DisplayTask(void *pvParameters) {
             // Show colons if date is shown OR subsec < 500
             if (showing_date || subsec < 500) {
                 current |= colon_mask;
-                prev |= colon_mask;
             } else {
                 current &= ~colon_mask;
-                prev &= ~colon_mask;
             }
         }
 
-        if (configDimmingDutyCycle < 32767 && (h >= configDimmingStart || h < configDimmingEnd)) {
+        displayDesiredState = current;
+
+        if (timeSynced && configDimmingDutyCycle < 32767 && (h >= configDimmingStart || h < configDimmingEnd)) {
             if (STATE_REFRESH_MODE != 1) {
                 Serial.println("Switching to dimming mode");
                 STATE_REFRESH_MODE = 1;
             }
+            blendActive = false;
             portENTER_CRITICAL(&displayMux);
             display_dimmed(current, configDimmingDutyCycle); // Use duty cycle as brightness
             portEXIT_CRITICAL(&displayMux);
+            displayDimmedWriteCount++;
+            STATE_PREVIOUS = current;
         } else if (configBlendingDuration > 0) {
             if (STATE_REFRESH_MODE != 2) {
                 Serial.println("Switching to blending mode");
                 STATE_REFRESH_MODE = 2;
             }
-            if (subsec == 0) {
 
-                portENTER_CRITICAL(&displayMux);
-                display_static(prev);
-                portEXIT_CRITICAL(&displayMux);
+            if (blendActive && current != blendTo) {
+                blendFrom = blendTo;
+                blendTo = current;
+                blendStartMs = nowMs;
+            } else if (!blendActive && current != STATE_PREVIOUS) {
+                blendFrom = STATE_PREVIOUS;
+                blendTo = current;
+                blendStartMs = nowMs;
+                blendActive = true;
             }
-            else if (subsec <= configBlendingDuration) {
-                if (current != prev) {
+
+            if (blendActive) {
+                unsigned long elapsed = nowMs - blendStartMs;
+                if (elapsed >= configBlendingDuration) {
                     portENTER_CRITICAL(&displayMux);
-                    display_blended(current, prev, (float)subsec / configBlendingDuration);
+                    display_static(blendTo);
                     portEXIT_CRITICAL(&displayMux);
-
+                    displayStaticWriteCount++;
+                    STATE_PREVIOUS = blendTo;
+                    blendActive = false;
+                } else {
+                    portENTER_CRITICAL(&displayMux);
+                    display_blended(blendTo, blendFrom, (float)elapsed / configBlendingDuration);
+                    portEXIT_CRITICAL(&displayMux);
+                    displayBlendedWriteCount++;
                 }
-            } else {
-                portENTER_CRITICAL(&displayMux);
-                display_static(current);
-                portEXIT_CRITICAL(&displayMux);
-
-                STATE_PREVIOUS = current;
-
             }
-        } else if (current != prev) {
+        } else if (current != STATE_PREVIOUS) {
+                blendActive = false;
                 portENTER_CRITICAL(&displayMux);
                 display_static(current);
                 portEXIT_CRITICAL(&displayMux);
+                displayStaticWriteCount++;
+                STATE_PREVIOUS = current;
         }
         displayTaskIterationsCount++;
         vTaskDelayUntil(&xLastWakeTime, interval);
@@ -721,29 +849,40 @@ void DisplayTask(void *pvParameters) {
 
 
 void setup() {
-    Serial.println("Initalizing clock, data pins");
+    Serial.begin(115200);
+    setCpuFrequencyMhz(CONFIG_CPU_FREQUENCY / 1000000);
+    Serial.println("Initializing clock, data pins");
     pinMode(PIN_CLOCK, OUTPUT);
     pinMode(PIN_DATA, OUTPUT);
     if (!rmtInit(RMT_TX_GPIO, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, CONFIG_CPU_FREQUENCY / CONFIG_RMT_DIVISOR)) {
         Serial.println("RMT initialization failed\n");
     }
-    display_static(0x787878787878ULL);
+    display_static(DISPLAY_BLANK_STATE);
 
-    Serial.begin(115200);
-    setCpuFrequencyMhz(CONFIG_CPU_FREQUENCY / 1000000);
+    littleFsMounted = LittleFS.begin(true);
+    if (!littleFsMounted) {
+        Serial.println("LittleFS mount failed");
+    }
+
+    // Register SNTP time sync notification callback before configTime().
+    sntp_set_time_sync_notification_cb(timeavailable);
 
     // Setup WifiManager
     uint8_t mac[6];
-    WiFi.macAddress(mac);
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+        Serial.println("Failed to read WiFi station MAC");
+        ESP.restart();
+    }
     char hostname[20];
-    snprintf(hostname, sizeof(hostname), "Nixie%02X%02X%02X", mac[3], mac[4], mac[5]);
+    snprintf(hostname, sizeof(hostname), "nixie-%02x%02x%02x", mac[3], mac[4], mac[5]);
     wm.setHostname(hostname);
     wm.setTitle("Nixie");
     wm.setShowInfoUpdate(false); // https://github.com/tzapu/WiFiManager/issues/1262
     wm.setShowInfoErase(false);
     wm.setConfigPortalBlocking(false);
+    wm.setDisableConfigPortal(false);
     wm.setMinimumSignalQuality(50);
-    wm.setShowInfoUpdate(false);
+    wm.setConnectTimeout(10);
     wm.addParameter(&paramNetworkTimeServer);
     wm.addParameter(&paramCity);
     wm.addParameter(&paramTimezone);
@@ -761,34 +900,37 @@ void setup() {
     wm.addParameter(&paramHourFormatCombobox);
     wm.setSaveParamsCallback(saveParamsCallback);
     wm.setConfigPortalTimeout(0);
-    wm.startConfigPortal(hostname); // Set AP SSID to hostname
-    wm.server->on("/metrics", handleMetrics);
 
-    Serial.println("Autostarting wireless");
-    if (!wm.autoConnect(hostname)) { // Set AP SSID to hostname
-        Serial.println("Failed to connect or start config portal");
+    WiFi.setHostname(hostname);
+    WiFi.mode(WIFI_STA);
+    WiFi.begin();
+
+    Serial.println("Connecting to saved WiFi");
+    if (WiFi.waitForConnectResult(10000) == WL_CONNECTED) {
+        Serial.println("WiFi connected, starting web portal");
+        wm.startWebPortal();
+        registerWebRoutes();
     } else {
-        Serial.println("WiFi connected or config portal completed");
-        WiFi.softAPdisconnect(true);
-    }
-
-
-    if (!LittleFS.begin(true)) {
-        Serial.println("LittleFS mount failed");
-    } else {
-        if (loadClockConfig() != 0) {
-            Serial.println("Failed to load clock configuration from LittleFS, restoring defaults");
-            saveParamsCallback();
-            if (loadClockConfig() != 0) {
-                Serial.println("Failed to reset LittleFS defaults");
-            }
+        Serial.println("WiFi connection failed, starting config portal AP");
+        wm.startConfigPortal(hostname); // Set AP SSID to hostname
+        if (wm.server) {
+            registerWebRoutes();
         } else {
-            Serial.println("Configuration loaded");
+            Serial.println("Failed to start config portal");
         }
     }
 
-    // Register SNTP time sync notification callback
-    sntp_set_time_sync_notification_cb(timeavailable);
+    if (!littleFsMounted) {
+        Serial.println("Skipping configuration load because LittleFS is not mounted");
+    } else if (loadClockConfig() != 0) {
+        Serial.println("Failed to load clock configuration from LittleFS, restoring defaults");
+        saveParamsCallback();
+        if (loadClockConfig() != 0) {
+            Serial.println("Failed to reset LittleFS defaults");
+        }
+    } else {
+        Serial.println("Configuration loaded");
+    }
 
     // Start FreeRTOS display refresh task
     Serial.println("Starting display refresh task");
@@ -797,6 +939,7 @@ void setup() {
 
 void loop() {
     wm.process();
+    disableSoftApWhenStationConnected();
     wifiManagerProcessCount++;
     vTaskDelay(pdMS_TO_TICKS(10)); // Keep loop responsive, but display is handled by DisplayTask
 }

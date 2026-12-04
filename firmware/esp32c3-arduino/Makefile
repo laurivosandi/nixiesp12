@@ -26,7 +26,6 @@ flash-dev:
 flash:
 	arduino-cli compile --fqbn esp32:esp32:esp32c3 $(SKETCH_FOLDER) --upload -p $(UPLOAD_PORT)
 
-
 console-dev:
 	picocom -b 115200 /dev/ttyACM0
 

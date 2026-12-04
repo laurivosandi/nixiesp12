@@ -417,6 +417,7 @@ void setup() {
     wm.setShowInfoUpdate(false); // https://github.com/tzapu/WiFiManager/issues/1262
     wm.setShowInfoErase(false);
     wm.setConfigPortalBlocking(false);
+    wm.setConnectTimeout(10);
 
     Serial.println("Autostarting wireless");
 
