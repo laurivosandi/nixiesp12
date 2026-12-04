@@ -1,0 +1,53 @@
+[package]
+name = "clock-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "=0.4.35"
+critical-section = "=1.2.0"
+display-core = { path = "../display-core" }
+serde.workspace = true
+heapless.workspace = true
+serde-json-core.workspace = true
+embedded-io-async.workspace = true
+
+[features]
+tls = ["dep:embedded-tls", "dep:webpki", "dep:pki-types", "dep:p256", "dep:p384"]
+
+[dependencies.embedded-tls]
+version = "=0.19.0"
+default-features = false
+optional = true
+
+[dependencies.webpki]
+package = "rustls-webpki"
+version = "=0.103.17"
+default-features = false
+optional = true
+
+[dependencies.pki-types]
+package = "rustls-pki-types"
+version = "=1.16.0"
+default-features = false
+optional = true
+
+[dependencies.p256]
+version = "=0.13.2"
+default-features = false
+features = ["ecdsa", "sha256"]
+optional = true
+
+[dependencies.p384]
+version = "=0.13.1"
+default-features = false
+features = ["ecdsa", "sha384"]
+optional = true
+
+[dependencies.sha2]
+version = "=0.10.9"
+default-features = false
+
+[dev-dependencies]
+critical-section = { version = "=1.2.0", features = ["std"] }
+tokio = { version = "=1.54.1", features = ["rt", "macros"] }

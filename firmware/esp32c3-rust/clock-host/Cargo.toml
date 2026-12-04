@@ -1,0 +1,34 @@
+[package]
+name = "clock-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "=0.4.35"
+critical-section = { version = "=1.2.0", features = ["std"] }
+display-core = { path = "../display-core" }
+clock-app = { path = "../clock-app" }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
+serde_json = "=1.0.154"
+embedded-io-async.workspace = true
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+
+[features]
+tls-probe = ["clock-app/tls", "dep:embedded-tls", "dep:rand_core"]
+
+[dependencies.embedded-tls]
+version = "=0.19.0"
+default-features = false
+optional = true
+
+[dependencies.rand_core]
+version = "=0.6.4"
+optional = true
+
+[[example]]
+name = "weather-tls"
+required-features = ["tls-probe"]
+
+[dev-dependencies]
+esp-bootloader-esp-idf = { version = "=0.5.0", features = ["std"] }
+embedded-storage = "=0.3.2"

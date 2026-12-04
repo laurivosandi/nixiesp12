@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Nixie</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/">nixie</a>
+      <div class="header-links">
+        <span id="connection" class="connection">Connecting</span><a href="/device">Device</a>
+      </div>
+    </header>
+    <main>
+      <section class="preview" aria-label="Live clock model">
+        <svg
+          id="clock"
+          viewBox="0 35 980 315"
+          role="img"
+          aria-label="Six IN-12 tubes on a black circuit board"
+        >
+          <title>Nixie clock</title>
+        </svg>
+        <div class="preview-bottom">
+          <span id="mode-label">—</span><span id="display-text" class="sr-only"></span
+          ><span id="brightness-label">—</span>
+        </div>
+      </section>
+      <details class="connection-settings" id="wifi-panel" open>
+        <summary>Wi-Fi connection</summary>
+        <form id="wifi-settings" action="/setup/wifi" method="post">
+          <div id="wifi-networks" hidden>
+            <label for="wifi-network">Wi-Fi network</label>
+            <div class="location-search">
+              <select id="wifi-network">
+                <option value="">Choose a network</option></select
+              ><button id="wifi-scan" type="button" class="secondary">Scan</button>
+            </div>
+            <p id="wifi-scan-status" class="hint" role="status"></p>
+          </div>
+          <details id="wifi-manual" open>
+            <summary>Hidden network / enter name</summary>
+            <label for="wifi-ssid">Network name (SSID)</label
+            ><input id="wifi-ssid" name="ssid" maxlength="32" autocomplete="off" required />
+          </details>
+          <label for="wifi-password">Password</label
+          ><input
+            id="wifi-password"
+            name="password"
+            type="password"
+            maxlength="63"
+            autocomplete="new-password"
+          /><button type="submit">Connect</button>
+          <p id="wifi-message" role="status"></p>
+        </form>
+        <p class="hint">
+          Credentials are saved on the device and never returned by the API. Leave the password
+          empty for an open network.
+        </p>
+      </details>
+      <form id="settings">
+        <div class="settings-grid">
+          <section class="card">
+            <h2>Display</h2>
+            <label for="hour_format">Time format</label
+            ><select id="hour_format" name="hour_format">
+              <option value="24">24 hour</option>
+              <option value="12">12 hour</option>
+            </select>
+            <div class="range-label">
+              <label for="brightness">Brightness</label><output id="brightness-value">100%</output>
+            </div>
+            <input id="brightness" name="brightness" type="range" min="0" max="100" value="100" />
+            <div class="range-label">
+              <label for="blend_ms">Crossfade</label><output id="blend_ms-value">200 ms</output>
+            </div>
+            <input
+              id="blend_ms"
+              name="blend_ms"
+              type="range"
+              min="0"
+              max="400"
+              step="10"
+              value="200"
+            />
+          </section>
+          <section class="card">
+            <h2>Night</h2>
+            <div class="two-col">
+              <div>
+                <label for="night_start">From</label
+                ><select id="night_start" name="night_start"></select>
+              </div>
+              <div>
+                <label for="night_end">Until</label
+                ><select id="night_end" name="night_end"></select>
+              </div>
+            </div>
+            <div class="range-label">
+              <label for="night_brightness">Brightness</label
+              ><output id="night_brightness-value">15%</output>
+            </div>
+            <input
+              id="night_brightness"
+              name="night_brightness"
+              type="range"
+              min="0"
+              max="100"
+              value="15"
+            />
+            <p class="hint">Same hours = off.</p>
+          </section>
+          <section class="card">
+            <h2>Time</h2>
+            <label for="timezone">Timezone</label
+            ><input
+              id="timezone"
+              list="timezones"
+              maxlength="95"
+              required
+              spellcheck="false"
+              placeholder="Search timezones"
+            /><datalist id="timezones"></datalist>
+            <label class="check"
+              ><input id="timezone-from-location" type="checkbox" /> Set timezone from
+              location</label
+            >
+            <label for="dst">Daylight saving time</label
+            ><select id="dst">
+              <option value="automatic">Automatic</option>
+              <option value="on">On · summer time</option>
+              <option value="off">Off · standard time</option>
+            </select>
+            <p id="timezone-status" class="hint" role="status"></p>
+            <details class="advanced">
+              <summary>Advanced</summary>
+              <label for="ntp_server">NTP server</label
+              ><input
+                id="ntp_server"
+                name="ntp_server"
+                maxlength="95"
+                required
+                spellcheck="false"
+              />
+            </details>
+          </section>
+          <section class="card">
+            <h2>Display rotation</h2>
+            <div id="rotations"></div>
+          </section>
+          <section class="card">
+            <h2>Weather</h2>
+            <label class="check"
+              ><input type="checkbox" id="weather-enabled" /> Show outdoor temperature</label
+            >
+            <div class="two-col">
+              <div>
+                <label for="latitude">Latitude</label
+                ><input id="latitude" type="number" step="0.0001" min="-90" max="90" required />
+              </div>
+              <div>
+                <label for="longitude">Longitude</label
+                ><input id="longitude" type="number" step="0.0001" min="-180" max="180" required />
+              </div>
+            </div>
+            <details id="location-picker" class="location-picker">
+              <summary>Choose location on a map</summary>
+              <div class="location-search">
+                <input
+                  id="location-query"
+                  type="search"
+                  maxlength="80"
+                  placeholder="Town or city"
+                  aria-label="Search for a place"
+                /><button id="location-search" type="button" class="secondary">Search</button>
+              </div>
+              <div id="location-results" class="location-results"></div>
+              <div
+                id="location-map"
+                class="location-map"
+                tabindex="0"
+                role="group"
+                aria-label="Weather location map. Click or drag to select; arrow keys move, plus and minus zoom."
+              >
+                <div id="location-tiles" class="location-tiles" aria-hidden="true"></div>
+                <span class="location-marker" aria-hidden="true"></span>
+                <div class="location-zoom">
+                  <button id="location-zoom-in" type="button" aria-label="Zoom in">+</button
+                  ><button id="location-zoom-out" type="button" aria-label="Zoom out">−</button>
+                </div>
+                <a
+                  class="location-attribution"
+                  href="https://www.openstreetmap.org/copyright"
+                  target="_blank"
+                  rel="noopener"
+                  >© OpenStreetMap contributors</a
+                >
+              </div>
+              <p id="location-status" class="hint" role="status">
+                Click or drag to choose a location. Changes save automatically.
+              </p>
+              <p class="hint">
+                Place search:
+                <a
+                  href="https://open-meteo.com/en/docs/geocoding-api"
+                  target="_blank"
+                  rel="noopener"
+                  >Open-Meteo</a
+                >
+                / <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>.
+                Maps load in your browser when opened.
+              </p>
+            </details>
+            <label for="weather-age">Maximum age (minutes)</label
+            ><input id="weather-age" type="number" min="15" max="1440" required />
+            <p id="weather-status" role="status">Waiting for weather…</p>
+            <p class="hint">
+              Model-derived temperature from
+              <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>.
+              Refreshes about every 15 minutes.
+            </p>
+          </section>
+        </div>
+        <div class="save-bar">
+          <p id="save-message" role="status" aria-live="polite">Loading…</p>
+        </div>
+      </form>
+
+      <footer>
+        <a
+          class="repo-link"
+          href="https://github.com/laurivosandi/nixiesp12"
+          target="_blank"
+          rel="noopener"
+          aria-label="laurivosandi/nixiesp12 on GitHub"
+          ><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+            /></svg
+          ><span>laurivosandi/nixiesp12</span></a
+        >
+      </footer>
+    </main>
+    <script src="/wifi.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

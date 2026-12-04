@@ -1,0 +1,9 @@
+{
+  "url": "https://raw.githubusercontent.com/esp-rs/espflash/v4.7.0/espflash/resources/bootloaders/esp32c3-bootloader.bin",
+  "source": "https://github.com/esp-rs/espflash/blob/v4.7.0/espflash/resources/bootloaders/esp32c3-bootloader.bin",
+  "esp_idf": "https://github.com/espressif/esp-idf/tree/9a97f6c54ec/components/bootloader",
+  "license": "Apache-2.0",
+  "source_blob_sha1": "0e44098cc98af47c49d113fb7e26ac4e78f1ad63",
+  "sha256": "7c04141e1fd8da5a391e8004ffe3d8ee8e20eeb5baf9bd3abc05c03a17b1ed09",
+  "bytes": 20560
+}

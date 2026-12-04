@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["display-core", "clock-app", "clock-host", "clock-c3"]
+default-members = ["display-core", "clock-app", "clock-host"]
+
+[workspace.dependencies]
+serde = { version = "=1.0.229", default-features = false, features = ["derive"] }
+heapless = { version = "=0.9.4", features = ["serde"] }
+serde-json-core = "=0.7.0"
+embedded-io-async = "=0.7.0"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = 2
+
+[profile.dev.package.esp-radio]
+opt-level = 3
+
+[profile.dev.package.esp-hal]
+opt-level = 3
+

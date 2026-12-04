@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Nixie · Device</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 0.8rem;
+      }
+      progress {
+        width: 100%;
+      }
+      .device-actions {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header><a class="brand" href="/">nixie</a><a href="/">Back to clock</a></header>
+    <main>
+      <section class="card">
+        <h2>Firmware update</h2>
+        <p id="update-hint" class="hint">Checking device…</p>
+        <form id="update-form">
+          <label for="update-token">Update token</label
+          ><input
+            id="update-token"
+            type="password"
+            minlength="16"
+            maxlength="64"
+            autocomplete="off"
+            required
+          /><label for="update-file">Application (.bin)</label
+          ><input id="update-file" type="file" accept=".bin" required /><button
+            id="update-submit"
+            type="submit"
+          >
+            Upload and restart
+          </button>
+        </form>
+        <progress id="update-progress" value="0" max="100" hidden></progress>
+        <p id="update-status" role="status"></p>
+        <button id="update-cancel" type="button" class="secondary" hidden>Cancel upload</button>
+      </section>
+      <section class="card">
+        <h2>Diagnostics</h2>
+        <div class="device-actions">
+          <button id="debug-refresh" type="button" class="secondary">Refresh</button
+          ><button id="debug-watch" type="button" class="secondary" aria-pressed="false">
+            Watch logs</button
+          ><a href="/api/debug" download="nixie-debug.json">Download report</a
+          ><a href="/metrics" target="_blank" rel="noopener">Metrics ↗</a>
+        </div>
+        <p class="hint">
+          Application logs match serial output. The last 16 lines are held in memory; boot ROM
+          messages and panic backtraces require serial.
+        </p>
+        <pre id="debug-health"></pre>
+        <pre id="debug-logs" aria-label="Application logs"></pre>
+        <button id="device-reboot" type="button" class="secondary">Restart device</button>
+        <p id="debug-status" role="status"></p>
+      </section>
+    </main>
+    <script src="/device.js"></script>
+  </body>
+</html>

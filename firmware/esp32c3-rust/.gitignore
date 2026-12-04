@@ -1,0 +1,6 @@
+/target/
+/*.conf
+/*.jsonl
+/.env
+__pycache__/
+/.ota-token

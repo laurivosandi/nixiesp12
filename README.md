@@ -4,6 +4,8 @@
 
 Yet another Nixie clock project!
 
+The current [Rust firmware](firmware/esp32c3-rust/README.md) runs the same clock application and web UI on Linux and ESP32-C3, with Wi-Fi provisioning, Time/Date/Weather rotations, diagnostics and OTA updates.
+
 Some highlights:
 
 * K155ID1 driven IN-12A or IN-12B tubes for hour, minute, seconds. Use 36k resistors on these tubes.
@@ -20,52 +22,24 @@ Some KiCad screenshots:
 <img src="https://git.k-space.ee/lauri/nixiesp12/raw/master/nixiesp.png"/>
 
 
-## Install
+## Firmware
 
-Install dependencies on an Ubuntu 18.04 box:
+Run locally:
 
-```bash
-apt install -y python3-pip wget picocom make
-pip3 install adafruit-ampy esptool
+```sh
+cd firmware/esp32c3-rust
+cargo run -p clock-host --locked
 ```
 
-Boot ESP8266 with program pin held low and flash MicroPython:
+Open <http://127.0.0.1:8080>. Build and package the ESP32-C3 image with `make image` in the same directory. The [firmware README](firmware/esp32c3-rust/README.md) documents the pinned toolchain, flashing, OTA token, metrics, APIs and checks.
 
-```bash
-cd firmware
-make erase
-make flash
+For the board with a UART/PROG toggle, select **PROG** and reset before flashing:
+
+```sh
+python3 tools/flash.py --port /dev/ttyUSB0 --before no_reset
 ```
 
-Reboot ESP8266, open serial to to the controller and format filesystem:
-
-```
-import os
-os.umount('/')
-os.VfsLfs2.mkfs(bdev)
-os.mount(bdev, '/')
-```
-
-Finish with by uploading scripts:
-
-```bash
-make upload
-```
-
-Power cycle the device and via WiFi connect to the device,
-network name is MicroPython-XXXXXX and password is micropythoN.
-Navigate to http://192.168.4.1 to start the configuration wizard.
-
-
-## Configuring
-
-If firmware is unable to connect to preconfigured wireless network
-or it is started up for the first time wireless network
-with password `micropythoN` is created.
-
-Connect to that wireless network and open http://192.168.4.1
-in web browser to configure the clock.
-
+Then select **UART** and reset. On first boot, join **Nixie-XXXXXX** with password **nixieclock** and open <http://192.168.4.1>, or use the phone's Wi-Fi sign-in prompt. Scan and select the home Wi-Fi network. Subsequent application updates can use OTA.
 
 ## Assembly tips
 

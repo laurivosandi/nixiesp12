@@ -1,0 +1,6 @@
+# OTA layout for 4 MiB ESP32-C3. Install once over USB.
+# Name, Type, SubType, Offset, Size, Flags
+otadata,data,0x00,0xe000,0x2000,
+ota_0,app,0x10,0x10000,0x1f0000,
+ota_1,app,0x11,0x200000,0x1f0000,
+nixier,data,0x06,0x3f0000,0x2000,

@@ -10,3 +10,4 @@ export
 *.zip
 fp-info-cache
 *.stl
+firmware/esp32c3-arduino/tmp/
