@@ -120,6 +120,8 @@ python3 tools/ota.py http://DEVICE_IP
 
 Alternatively open **Device**, enter the token and upload `clock-c3.bin`. Uploads use sequential 2 KiB chunks and a 60-second inactivity timeout. On completion, flash is read back and checked for the SHA-256 digest, C3/project descriptor, segment bounds and XOR checksum before ESPressif's OTA library selects the slot and reboots. Bootloader, partition table and settings are not updated over OTA.
 
+Release images built by CI carry no token, so OTA and remote reboot are disabled on them; flash them over USB, or rebuild with `make image` to enable OTA.
+
 The HTTP service is intended for a trusted LAN: OTA/reboot require a bearer token, but HTTP does not encrypt it. Signed-image enforcement and Secure Boot are not configured. The stock bootloader validates images; automatic rollback from a valid image with a runtime bug is not guaranteed. Keep USB recovery available. See [Espressif's Rust OTA support](https://docs.espressif.com/projects/rust/book/application-development/ota.html).
 
 ## Development and verification

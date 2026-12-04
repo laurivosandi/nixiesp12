@@ -1,0 +1,84 @@
+---
+name: firmware
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+
+defaults:
+  run:
+    working-directory: firmware/esp32c3-rust
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # rustup installs the toolchain pinned in rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup component add rustfmt clippy
+          rustup target add riscv32imc-unknown-none-elf
+
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            firmware/esp32c3-rust/target
+          key: cargo-${{ hashFiles('firmware/esp32c3-rust/Cargo.lock', 'firmware/esp32c3-rust/rust-toolchain.toml') }}
+          restore-keys: cargo-
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install esptool
+        run: pip install esptool==4.7.0
+
+      - name: Check
+        run: make check
+
+      - name: Test
+        run: make test integration
+
+      # Release images carry no OTA token: OTA and remote reboot stay disabled
+      # until the image is rebuilt locally with one (see the firmware README).
+      - name: Build image
+        run: |
+          cargo build --locked -p clock-c3 --release --target riscv32imc-unknown-none-elf
+          python3 tools/package.py
+          python3 tests/package.py
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixiesp12-esp32c3-rust
+          path: |
+            firmware/esp32c3-rust/target/riscv32imc-unknown-none-elf/release/firmware.bin
+            firmware/esp32c3-rust/target/riscv32imc-unknown-none-elf/release/manifest.json
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          image=target/riscv32imc-unknown-none-elf/release/firmware.bin
+          cp "$image" nixiesp12-esp32c3-rust.bin
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --target "$GITHUB_SHA" \
+              --notes "ESP32-C3 Rust firmware. Flash nixiesp12-esp32c3-rust.bin at 0x0 over USB. This image has OTA disabled; rebuild locally with \`make image\` for OTA."
+          gh release upload "$GITHUB_REF_NAME" nixiesp12-esp32c3-rust.bin --clobber

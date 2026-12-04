@@ -31,6 +31,8 @@ cd firmware/esp32c3-rust
 cargo run -p clock-host --locked
 ```
 
+Tagged [releases](https://github.com/laurivosandi/nixiesp12/releases) publish `nixiesp12-esp32c3-rust.bin`, a complete image to flash at `0x0` over USB. Release images have OTA disabled because a published binary cannot hold a private token; build locally for OTA.
+
 Open <http://127.0.0.1:8080>. Build and package the ESP32-C3 image with `make image` in the same directory. The [firmware README](firmware/esp32c3-rust/README.md) documents the pinned toolchain, flashing, OTA token, metrics, APIs and checks.
 
 For the board with a UART/PROG toggle, select **PROG** and reset before flashing:

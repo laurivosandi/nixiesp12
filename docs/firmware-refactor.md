@@ -8,7 +8,7 @@ The objective is reliable Nixie display timing alongside Wi-Fi, configuration HT
 
 ## Findings in the current firmware
 
-References below name functions in [esp32c3-arduino.ino](../firmware/esp32c3-arduino/esp32c3-arduino.ino). Line numbers describe the reviewed source and may change.
+References below name functions in [esp32c3-arduino.ino](https://github.com/laurivosandi/nixiesp12/blob/2895f87/firmware/esp32c3-arduino/esp32c3-arduino.ino). Line numbers describe the reviewed source and may change.
 
 ### Blocking operations inside critical sections
 
