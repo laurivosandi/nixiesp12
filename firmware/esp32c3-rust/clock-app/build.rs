@@ -1,6 +1,14 @@
 fn main() {
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=../web");
+    // The build ID names the whole firmware, so any crate's source change refreshes it.
+    for path in [
+        "src",
+        "../web",
+        "../display-core/src",
+        "../clock-c3/src",
+        "../clock-host/src",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
     let revision = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()

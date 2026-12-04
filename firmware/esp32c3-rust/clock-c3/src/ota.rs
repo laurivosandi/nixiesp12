@@ -123,8 +123,8 @@ pub async fn route<'a>(req: &http::Request, out: &'a mut [u8]) -> (http::Respons
         log::info!("OTA upload cancelled");
         return (http::json(&true, out, 200), false);
     }
-    // Settings and OTA must never race on FLASH_BUSY or the flash peripheral.
-    let _quiet = storage::quiet().await;
+    // Settings and OTA must never race on the flash peripheral.
+    let _operation = storage::exclusive().await;
     let result = match req.path.as_str() {
         "/api/ota/start" => start(state, &req.body).map(|_| false),
         "/api/ota/chunk" => match (state.target, req.offset) {

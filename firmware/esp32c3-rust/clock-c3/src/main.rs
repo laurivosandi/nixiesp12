@@ -10,34 +10,77 @@ extern crate alloc;
 
 use clock_app::App;
 use core::cell::RefCell;
-use display_core::{BLANK, FRAME_US, Pins, Plan, shift_latch};
+use core::ptr::addr_of_mut;
+use display_core::{FRAME_BYTES, FRAME_US, Plan, Scene, i2s_frame, offset_from_probe};
 use embassy_executor::Spawner;
 use embassy_sync::{
     blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex},
     mutex::Mutex,
+    signal::Signal,
 };
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
 use esp_hal::ram;
 use esp_hal::{
-    gpio::{Level, Output, OutputConfig},
+    dma::DmaDescriptor,
+    i2s::master::{Channels, Config as I2sConfig, DataFormat, I2s, Polarity, UnitConfig, WsWidth},
     interrupt::{Priority, software::SoftwareInterruptControl},
+    time::Rate,
     timer::timg::TimerGroup,
 };
-use portable_atomic::{AtomicBool, AtomicU32, Ordering};
+use portable_atomic::{AtomicU32, Ordering};
 use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 static APP: Mutex<CriticalSectionRawMutex, Option<App>> = Mutex::new(None);
-static PLAN: BlockingMutex<CriticalSectionRawMutex, RefCell<Option<Plan>>> =
+static SCENE: BlockingMutex<CriticalSectionRawMutex, RefCell<Option<Scene>>> =
     BlockingMutex::new(RefCell::new(None));
-static FLASH_BUSY: AtomicBool = AtomicBool::new(false);
-static MISSES: AtomicU32 = AtomicU32::new(0);
-static LATENESS: BlockingMutex<
-    CriticalSectionRawMutex,
-    RefCell<clock_app::telemetry::LatencyHistogram>,
-> = BlockingMutex::new(RefCell::new(clock_app::telemetry::LatencyHistogram::new()));
-static SHIFT: AtomicU32 = AtomicU32::new(0);
+/// Wakes the display task when the scene changes. Between changes a still
+/// scene needs no CPU: the DMA replays its frame by itself.
+static REDRAW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Wake the tasks that act on application state changed outside its tick: an HTTP write,
+/// a saved configuration, a weather result or a time sync. Each waits on its own signal
+/// with a timeout, so a missed wake only delays work.
+static TICK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+fn app_changed() {
+    TICK.signal(());
+    storage::WORK.signal(());
+    weather::WORK.signal(());
+}
+static REBUILDS: AtomicU32 = AtomicU32::new(0);
+static REBUILD_US: AtomicU32 = AtomicU32::new(0);
+/// Wakeups per task, by `Task` index; the application counts its own ticks.
+#[derive(Clone, Copy)]
+enum Task {
+    Display,
+    Storage,
+    Weather,
+    Wifi,
+    Http,
+    Events,
+    Sntp,
+    Temperature,
+    Dhcp,
+    Dns,
+}
+const TASKS: [&str; 10] = [
+    "display",
+    "storage",
+    "weather",
+    "wifi",
+    "http",
+    "events",
+    "sntp",
+    "temperature",
+    "dhcp",
+    "dns",
+];
+static WAKEUPS: [AtomicU32; TASKS.len()] = [const { AtomicU32::new(0) }; TASKS.len()];
+fn woke(task: Task) {
+    WAKEUPS[task as usize].fetch_add(1, Ordering::Relaxed);
+}
+/// Buffer switches the DMA did not confirm in time; expected to stay zero.
+static SLOW_SWITCHES: AtomicU32 = AtomicU32::new(0);
 static CLOCK: Mutex<CriticalSectionRawMutex, WallClock> = Mutex::new(WallClock {
     epoch_ms: 0,
     at_ms: 0,
@@ -53,80 +96,216 @@ struct WallClock {
 fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
-struct OutputPins {
-    data: Output<'static>,
-    clock: Output<'static>,
-    latch: Output<'static>,
+/// 74HC595 chain on I2S0, TDM with three 16-bit channels so one I2S frame is one 48-bit word:
+/// BCLK GPIO20 -> SRCLK, DOUT GPIO2 -> SER, WS GPIO9 -> RCLK (a one-bit pulse per frame, so
+/// every word latches by itself). DMA replays a one-frame buffer forever; see `i2s_frame`.
+///
+/// 52,083 Hz gives MCLK = 160 MHz / 12 and BCLK = MCLK / 5 = 8/3 MHz: 18 µs per word (WORD_US).
+const WORD_RATE: Rate = Rate::from_hz(52_083);
+/// 640 kHz MCLK, 128 kHz BCLK: slow enough for the CPU to sample every bit while probing.
+const PROBE_RATE: Rate = Rate::from_hz(2_500);
+/// GPIO_IN_REG: pin levels. Output pins keep their input path, so this reads what I2S drives.
+const GPIO_IN: *const u32 = 0x6000_403c as *const u32;
+const SER: u32 = 2;
+const RCLK: u32 = 9;
+const SRCLK: u32 = 20;
+/// WS offset used if probing fails: the latch right at the frame boundary.
+const DEFAULT_OFFSET: u32 = 0;
+/// Peripherals for the display. The display task owns them.
+struct ShiftPeripherals {
+    i2s: esp_hal::peripherals::I2S0<'static>,
+    ser: esp_hal::peripherals::GPIO2<'static>,
+    rclk: esp_hal::peripherals::GPIO9<'static>,
+    srclk: esp_hal::peripherals::GPIO20<'static>,
+    dma: esp_hal::peripherals::DMA_CH0<'static>,
 }
-impl Pins for OutputPins {
-    #[inline]
-    fn settle(&mut self) {
-        esp_hal::delay::Delay::new().delay_micros(1);
+/// Two frame buffers, each replayed through its own descriptor ring. The live ring loops on
+/// itself; switching relinks its last descriptor to the other ring, which the DMA follows at
+/// the end of the frame. The CPU only writes a buffer the DMA has left.
+static mut BUFFERS: [[u8; FRAME_BYTES]; 2] = [[0; FRAME_BYTES]; 2];
+static mut RINGS: [[DmaDescriptor; 3]; 2] = [[DmaDescriptor::EMPTY; 3]; 2];
+fn buffer(index: usize) -> *mut [u8; FRAME_BYTES] {
+    unsafe { addr_of_mut!(BUFFERS[index]) }
+}
+fn ring(index: usize) -> *mut DmaDescriptor {
+    unsafe { addr_of_mut!(RINGS[index]) }.cast()
+}
+/// Point ring `index`'s last descriptor at ring `to`. A single word write: the DMA takes
+/// either the old or the new link at the frame boundary.
+fn link(index: usize, to: usize) {
+    unsafe { addr_of_mut!((*ring(index).add(2)).next).write_volatile(ring(to)) };
+}
+fn i2s_config(rate: Rate) -> I2sConfig {
+    I2sConfig::new_tdm_pcm_short().with_tx_config(
+        UnitConfig::new_tdm_pcm_short()
+            .with_sample_rate(rate)
+            .with_channels(Channels::new(3, 0b111, None))
+            .with_data_format(DataFormat::Data16Channel16)
+            .with_ws_width(WsWidth::Bit)
+            .with_ws_polarity(Polarity::ActiveHigh)
+            .with_msb_shift(false),
+    )
+}
+/// Sample the pins like the 74HC595s do and return the word latched on the fourth WS edge.
+fn capture() -> Option<u64> {
+    let level = |levels: u32, pin: u32| (levels >> pin) & 1;
+    critical_section::with(|_| {
+        let mut previous = unsafe { GPIO_IN.read_volatile() };
+        let (mut shift, mut latches) = (0u64, 0);
+        for _ in 0..400_000 {
+            let levels = unsafe { GPIO_IN.read_volatile() };
+            let rose = levels & !previous;
+            // A simultaneous edge latches the register before it shifts, as in the 74HC595.
+            if level(rose, RCLK) == 1 {
+                latches += 1;
+                if latches == 4 {
+                    return Some(shift & ((1 << 48) - 1));
+                }
+            }
+            if level(rose, SRCLK) == 1 {
+                shift = shift << 1 | level(levels, SER) as u64;
+            }
+            previous = levels;
+        }
+        None
+    })
+}
+/// Find when WS rises within the I2S frame by replaying probe words at a low bit rate.
+/// Returns what the chain latched if the offset cannot be confirmed.
+fn probe(p: &mut ShiftPeripherals) -> Result<u32, [Option<u64>; 2]> {
+    const CHECK: u64 = 0x1234_5678_9abc;
+    let i2s = I2s::new(p.i2s.reborrow(), p.dma.reborrow(), i2s_config(PROBE_RATE)).unwrap();
+    let mut tx = i2s
+        .i2s_tx
+        .with_bclk(p.srclk.reborrow())
+        .with_ws(p.rclk.reborrow())
+        .with_dout(p.ser.reborrow())
+        .build(unsafe { &mut *addr_of_mut!(RINGS[1]) });
+    let mut run = |word: u64, offset: u32| {
+        i2s_frame(&Plan::constant(word), offset, unsafe { &mut *buffer(1) });
+        let transfer = tx.write_dma_circular(unsafe { &*buffer(1) }).ok()?;
+        let seen = capture();
+        drop(transfer);
+        seen
+    };
+    let first = run(1, 0);
+    let offset = first.and_then(offset_from_probe);
+    let check = offset.and_then(|offset| run(CHECK, offset));
+    match (offset, check) {
+        (Some(offset), Some(CHECK)) => Ok(offset),
+        _ => Err([first, check]),
     }
-    #[inline]
-    fn clock(&mut self, h: bool) {
-        self.clock
-            .set_level(if h { Level::High } else { Level::Low });
-    }
-    #[inline]
-    fn data(&mut self, h: bool) {
-        self.data
-            .set_level(if h { Level::High } else { Level::Low });
-    }
-    #[inline]
-    fn latch(&mut self, h: bool) {
-        self.latch
-            .set_level(if h { Level::High } else { Level::Low });
+}
+/// GDMA channel 0 OUT_DSCR and OUT_DSCR_BF0: the outlink descriptor being read, and the
+/// one before it.
+const OUT_DSCR_CH0: *const u32 = 0x6003_f0f0 as *const u32;
+const OUT_DSCR_BF0_CH0: *const u32 = 0x6003_f0f4 as *const u32;
+/// Whether the DMA has moved fully into ring `index`, so the other buffer is free to rewrite.
+fn reading(index: usize) -> bool {
+    let start = ring(index) as u32;
+    let inside = |register: *const u32| {
+        let address = unsafe { register.read_volatile() };
+        (start..start + 3 * size_of::<DmaDescriptor>() as u32).contains(&address)
+    };
+    inside(OUT_DSCR_CH0) && inside(OUT_DSCR_BF0_CH0)
+}
+/// The plan for now, and whether it changes with time (a crossfade in progress).
+fn plan_now() -> (Plan, bool) {
+    match SCENE.lock(|s| *s.borrow()) {
+        Some(scene) => {
+            let now = now_ms();
+            (scene.plan(now), scene.mix(now) < 1000)
+        }
+        None => (Plan::BLANK, false),
     }
 }
 
-/// Interrupt executor owns the pins. It never locks application state, logs or allocates.
+/// Interrupt executor owns the pins. Output timing is entirely I2S + DMA: the CPU only
+/// encodes a new frame into the idle buffer when the plan changes and relinks the rings.
 #[embassy_executor::task]
-async fn display(mut pins: OutputPins) {
-    shift_latch(&mut pins, BLANK);
-    let mut start = Instant::now();
-    let mut previous = u64::MAX;
-    let mut active = PLAN.lock(|p| *p.borrow());
+async fn display(mut p: ShiftPeripherals) {
+    let offset = match probe(&mut p) {
+        Ok(offset) => {
+            log::info!("Display I2S probe: WS latches {offset} bits into each frame");
+            offset
+        }
+        Err(seen) => {
+            log::warn!("Display I2S probe failed (latched {seen:x?}); using default");
+            DEFAULT_OFFSET
+        }
+    };
+    let mut shown = Plan::BLANK;
+    i2s_frame(&shown, offset, unsafe { &mut *buffer(0) });
+    let i2s = I2s::new(p.i2s, p.dma, i2s_config(WORD_RATE)).unwrap();
+    let mut tx = i2s
+        .i2s_tx
+        .with_bclk(p.srclk)
+        .with_ws(p.rclk)
+        .with_dout(p.ser)
+        .build(unsafe { &mut *addr_of_mut!(RINGS[0]) });
+    // Ring 1 mirrors ring 0's chunking over buffer 1.
+    let _transfer = tx.write_dma_circular(unsafe { &*buffer(0) }).unwrap();
+    unsafe {
+        let base = buffer(0) as usize;
+        for i in 0..3 {
+            let from = ring(0).add(i);
+            let to = ring(1).add(i);
+            *to = *from;
+            (*to).buffer = (buffer(1) as *mut u8).add((*from).buffer as usize - base);
+            (*to).next = ring(1).add((i + 1) % 3);
+        }
+    }
+    let mut live = 0;
+    let frame = Duration::from_micros(FRAME_US as u64);
     loop {
-        let now = Instant::now();
-        let elapsed = (now - start).as_micros();
-        if elapsed >= FRAME_US as u64 {
-            let skipped = elapsed / FRAME_US as u64;
-            if skipped > 1 {
-                MISSES.fetch_add((skipped - 1) as u32, Ordering::Relaxed);
+        woke(Task::Display);
+        // Plan every frame during a crossfade, so it advances at the PWM rate. Otherwise
+        // sleep until the application publishes a change; the timeout is only a backstop.
+        let (next, animating) = plan_now();
+        if next == shown {
+            if animating {
+                Timer::after(frame).await;
+            } else {
+                let _ = with_timeout(Duration::from_secs(1), REDRAW.wait()).await;
             }
-            start += Duration::from_micros(skipped * FRAME_US as u64);
-            active = PLAN.lock(|p| *p.borrow());
+            continue;
         }
-        let offset = (Instant::now() - start).as_micros() as u32;
-        let (word, next) = if FLASH_BUSY.load(Ordering::Relaxed) {
-            (BLANK, FRAME_US)
-        } else {
-            active.map_or((BLANK, FRAME_US), |p| p.word_at(offset))
-        };
-        if word != previous {
-            let before = Instant::now();
-            shift_latch(&mut pins, word);
-            SHIFT.fetch_max(
-                (Instant::now() - before).as_micros() as u32,
-                Ordering::Relaxed,
-            );
-            previous = word;
-        }
-        let deadline = start + Duration::from_micros(next as u64);
-        Timer::at(deadline).await;
-        let late = (Instant::now() - deadline).as_micros().min(u32::MAX as u64) as u32;
-        LATENESS.lock(|histogram| histogram.borrow_mut().observe(late));
-        if late >= display_core::MIN_PHASE_US {
-            MISSES.fetch_add(1, Ordering::Relaxed);
+        let spare = 1 - live;
+        let before = Instant::now();
+        i2s_frame(&next, offset, unsafe { &mut *buffer(spare) });
+        REBUILD_US.fetch_max(
+            (Instant::now() - before).as_micros() as u32,
+            Ordering::Relaxed,
+        );
+        REBUILDS.fetch_add(1, Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        link(spare, spare);
+        link(live, spare);
+        (live, shown) = (spare, next);
+        // The old buffer may be rewritten only once the DMA has left it: within a frame and
+        // a third. Polling a quarter frame at a time keeps rebuilds close to every frame.
+        let deadline = Instant::now() + 3 * frame;
+        while !reading(live) {
+            if Instant::now() >= deadline {
+                SLOW_SWITCHES.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            Timer::after(frame / 4).await;
+            woke(Task::Display);
         }
     }
 }
 
 #[embassy_executor::task]
 async fn application() {
-    let mut next = Instant::now();
+    let mut slow_reported = 0;
+    let mut published = None;
     loop {
+        let slow = SLOW_SWITCHES.load(Ordering::Relaxed);
+        if slow != slow_reported && slow.is_power_of_two() {
+            log::warn!("Display: {slow} buffer switches not confirmed by the DMA in time");
+            slow_reported = slow;
+        }
         let now = now_ms();
         let (epoch, synced) = {
             let c = CLOCK.lock().await;
@@ -140,18 +319,28 @@ async fn application() {
             let app = guard.as_mut().unwrap();
             app.health.time_synced = synced;
             app.health.free_heap = esp_alloc::HEAP.free() as u32;
-            app.health.missed_phases = MISSES.load(Ordering::Relaxed) as u64;
-            app.display_lateness = LATENESS.lock(|histogram| *histogram.borrow());
-            app.health.max_shift_us = SHIFT.load(Ordering::Relaxed);
+            app.health.frame_rebuilds = REBUILDS.load(Ordering::Relaxed) as u64;
+            app.health.max_rebuild_us = REBUILD_US.load(Ordering::Relaxed);
+            app.health.wakeups.clear();
+            for (task, count) in TASKS.iter().zip(&WAKEUPS) {
+                let _ = app
+                    .health
+                    .wakeups
+                    .push((task, count.load(Ordering::Relaxed)));
+            }
             app.tick(epoch, now);
-            let plan = app.plan;
-            PLAN.lock(|p| p.replace(Some(plan)));
+            let scene = Some(app.scene);
+            if scene != published {
+                SCENE.lock(|s| s.replace(scene));
+                REDRAW.signal(());
+                published = scene;
+            }
         }
-        next += Duration::from_millis(20);
-        if next < Instant::now() {
-            next = Instant::now() + Duration::from_millis(20);
-        }
-        Timer::at(next).await;
+        // Sleep until the shown frame can next change by itself (crossfades are planned
+        // by the display task) or until something changes the application.
+        let later = now_ms();
+        let wait = clock_app::next_tick_ms(epoch + (later - now) as i64, later);
+        let _ = with_timeout(Duration::from_millis(wait), TICK.wait()).await;
     }
 }
 
@@ -159,6 +348,7 @@ async fn application() {
 async fn chip_temperature(sensor: esp_hal::tsens::TemperatureSensor<'static>) {
     Timer::after_millis(1).await;
     loop {
+        woke(Task::Temperature);
         let temperature = sensor.get_temperature().to_celsius();
         APP.lock()
             .await
@@ -177,8 +367,10 @@ async fn chip_temperature(sensor: esp_hal::tsens::TemperatureSensor<'static>) {
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
+    // 80 MHz is plenty: display timing comes from I2S on the fixed 160 MHz PLL, and a frame
+    // encodes in well under a millisecond. Half the clock, less heat.
     let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::_80MHz));
     esp_alloc::heap_allocator!(#[ram(reclaimed)] size:64*1024);
     esp_alloc::heap_allocator!(size:36*1024);
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -199,12 +391,14 @@ async fn main(spawner: Spawner) {
             swi.software_interrupt1,
         ))
         .start(Priority::Priority2);
-    let pins = OutputPins {
-        data: Output::new(peripherals.GPIO2, Level::Low, OutputConfig::default()),
-        clock: Output::new(peripherals.GPIO20, Level::Low, OutputConfig::default()),
-        latch: Output::new(peripherals.GPIO9, Level::Low, OutputConfig::default()),
+    let shift_peripherals = ShiftPeripherals {
+        i2s: peripherals.I2S0,
+        ser: peripherals.GPIO2,
+        rclk: peripherals.GPIO9,
+        srclk: peripherals.GPIO20,
+        dma: peripherals.DMA_CH0,
     };
-    display_spawner.spawn(display(pins).unwrap());
+    display_spawner.spawn(display(shift_peripherals).unwrap());
     let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
     let (store, settings, version) = storage::open(flash);
     let mut settings = settings.unwrap_or_default();

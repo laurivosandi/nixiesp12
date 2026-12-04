@@ -77,14 +77,21 @@ svg.innerHTML =
  ${sideSupport(false)}${sideSupport(true)}
  <text x="490" y="274" fill="#646d56" font-family="monospace" font-size="5.5" letter-spacing="2.5" text-anchor="middle">NIXIESP12</text>`;
 
-for (const id of ['night_start', 'night_end'])
+// 24 is the sun event at the weather location: sunset for the start, sunrise for the end.
+for (const [id, sun] of [
+  ['night_start', 'Sunset'],
+  ['night_end', 'Sunrise'],
+]) {
+  $(id).add(new Option(sun, 24));
   for (let h = 0; h < 24; h++) $(id).add(new Option(`${String(h).padStart(2, '0')}:00`, h));
+}
 const numericKeys = [
   'hour_format',
   'brightness',
   'night_brightness',
   'night_start',
   'night_end',
+  'night_fade_minutes',
   'blend_ms',
 ];
 const rotationTypes = [
@@ -156,30 +163,41 @@ async function api(path, body) {
   }
   return data;
 }
+/** Rotation dwell slider: 0 is "Never" (disabled), up to 30 s. */
+const ROTATION_MAX = 30;
 function rotationRow(source, format, label, seconds, enabled) {
   const row = document.createElement('div');
   row.className = 'rotation-row';
   row.dataset.source = source;
   row.dataset.format = format;
-  const toggle = document.createElement('label');
-  toggle.className = 'check';
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.className = 'rotation-enabled';
-  checkbox.checked = enabled;
-  toggle.append(checkbox, document.createTextNode(label));
-  const duration = document.createElement('input');
-  duration.type = 'number';
-  duration.className = 'rotation-seconds';
-  duration.min = 1;
-  duration.max = 3600;
-  duration.required = true;
-  duration.value = seconds;
-  duration.setAttribute('aria-label', `${label} duration in seconds`);
-  const unit = document.createElement('span');
-  unit.textContent = 's';
-  unit.className = 'hint';
-  row.append(toggle, duration, unit);
+  // Kept for disabled rows, whose slider shows 0.
+  row.dataset.seconds = seconds;
+  const id = `rotation-${source}`;
+  const heading = document.createElement('div');
+  heading.className = 'range-label';
+  const name = document.createElement('label');
+  name.htmlFor = id;
+  name.textContent = label;
+  const value = document.createElement('output');
+  value.htmlFor = id;
+  const slider = document.createElement('input');
+  slider.type = 'range';
+  slider.id = id;
+  slider.className = 'rotation-seconds';
+  slider.min = 0;
+  slider.max = ROTATION_MAX;
+  slider.step = 1;
+  slider.value = enabled ? Math.min(seconds, ROTATION_MAX) : 0;
+  const show = () => {
+    const n = Number(slider.value);
+    value.textContent = n ? `${n} s` : 'Never';
+    slider.setAttribute('aria-valuetext', value.textContent);
+    if (n) row.dataset.seconds = n;
+  };
+  slider.addEventListener('input', show);
+  show();
+  heading.append(name, value);
+  row.append(heading, slider);
   $('rotations').append(row);
 }
 function loadConfig(c) {
@@ -215,12 +233,15 @@ function draft() {
     longitude: Number($('longitude').value),
     max_age_minutes: Number($('weather-age').value),
   };
-  c.rotations = [...$('rotations').children].map((row) => ({
-    source: row.dataset.source,
-    format: row.dataset.format,
-    seconds: Number(row.querySelector('.rotation-seconds').value),
-    enabled: row.querySelector('.rotation-enabled').checked,
-  }));
+  c.rotations = [...$('rotations').children].map((row) => {
+    const seconds = Number(row.querySelector('.rotation-seconds').value);
+    return {
+      source: row.dataset.source,
+      format: row.dataset.format,
+      seconds: seconds || Number(row.dataset.seconds),
+      enabled: seconds > 0,
+    };
+  });
   return c;
 }
 function changed() {
@@ -383,10 +404,11 @@ $('settings').addEventListener('input', (event) => {
   changed();
 });
 $('settings').addEventListener('submit', (event) => event.preventDefault());
-for (const id of ['brightness', 'night_brightness', 'blend_ms'])
+const units = { blend_ms: ' ms', night_fade_minutes: ' min' };
+for (const id of ['brightness', 'night_brightness', 'blend_ms', 'night_fade_minutes'])
   $(id).addEventListener(
     'input',
-    () => ($(id + '-value').textContent = $(id).value + (id === 'blend_ms' ? ' ms' : '%'))
+    () => ($(id + '-value').textContent = $(id).value + (units[id] ?? '%'))
   );
 function accept(next) {
   if (state && next.uptime_ms < state.uptime_ms && waitingVersion) {
@@ -430,9 +452,7 @@ function render() {
   );
   const preview =
     brightnessPreview && performance.now() < brightnessPreview.until ? brightnessPreview : null;
-  let percent = preview ? preview.value : f.brightness;
-  if (percent < 3) percent = 0;
-  if (percent > 97) percent = 100;
+  const percent = preview ? preview.value : f.brightness;
   const brightness = percent / 100;
   for (let i = 0; i < 6; i++) {
     const same = p.digits[i] === f.digits[i];

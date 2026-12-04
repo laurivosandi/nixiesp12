@@ -53,14 +53,26 @@ pub fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(u32, Settings)> {
     if n == 0 || n > RECORD_SIZE - HEADER || crc32(&bytes[HEADER..HEADER + n]) != u(16) {
         return None;
     }
+    let json = &bytes[HEADER..HEADER + n];
     let mut scratch = [0; 512];
-    let (settings, used) =
-        serde_json_core::from_slice_escaped::<Settings>(&bytes[HEADER..HEADER + n], &mut scratch)
-            .ok()?;
-    if used != n
-        || settings.config.validate().is_err()
-        || (!settings.credentials.ssid.is_empty() && settings.credentials.validate().is_err())
-    {
+    let settings = match serde_json_core::from_slice_escaped::<Settings>(json, &mut scratch) {
+        Ok((settings, used)) if used == n && settings.config.validate().is_ok() => settings,
+        // No compatibility with older layouts: an unreadable configuration resets to the
+        // defaults. Wi-Fi credentials are kept, so the clock stays on its network.
+        _ => {
+            #[derive(serde::Deserialize)]
+            struct Wifi {
+                credentials: crate::Credentials,
+            }
+            let (wifi, _) = serde_json_core::from_slice_escaped::<Wifi>(json, &mut scratch).ok()?;
+            log::warn!("Stored configuration is incompatible; using defaults");
+            Settings {
+                credentials: wifi.credentials,
+                ..Settings::default()
+            }
+        }
+    };
+    if !settings.credentials.ssid.is_empty() && settings.credentials.validate().is_err() {
         return None;
     }
     Some((u(8), settings))
@@ -160,6 +172,33 @@ mod tests {
         let (store, settings) = Store::open(store.backend).unwrap();
         assert_eq!(store.version, 1);
         assert_eq!(settings, Some(a));
+    }
+    #[test]
+    fn incompatible_configuration_resets_but_keeps_wifi() {
+        let mut settings = Settings::default();
+        settings.credentials.ssid = display_core::text("home");
+        settings.credentials.password = display_core::text("secret123");
+        settings.config.brightness = 40;
+        let mut json = [0u8; 2048];
+        let n = serde_json_core::to_slice(&settings, &mut json).unwrap();
+        let old = core::str::from_utf8(&json[..n]).unwrap().replacen(
+            "\"night_fade_minutes\":30,",
+            "\"removed_field\":[1,{\"a\":2}],",
+            1,
+        );
+        let mut record = [0xffu8; RECORD_SIZE];
+        record[..8].copy_from_slice(MAGIC);
+        record[8..12].copy_from_slice(&7u32.to_le_bytes());
+        record[HEADER..HEADER + old.len()].copy_from_slice(old.as_bytes());
+        record[12..16].copy_from_slice(&(old.len() as u32).to_le_bytes());
+        let crc = crc32(old.as_bytes());
+        record[16..20].copy_from_slice(&crc.to_le_bytes());
+        let crc = crc32(&record[..20]);
+        record[20..24].copy_from_slice(&crc.to_le_bytes());
+        let (version, loaded) = decode(&record).unwrap();
+        assert_eq!(version, 7);
+        assert_eq!(loaded.credentials, settings.credentials);
+        assert_eq!(loaded.config, display_core::Config::default());
     }
     #[test]
     fn corrupt_generation_rejected() {

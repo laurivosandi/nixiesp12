@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 async def main():
-    with tempfile.TemporaryDirectory(prefix="nixie-browser-") as temp:
+    with tempfile.TemporaryDirectory(prefix="nixie-browser-", ignore_cleanup_errors=True) as temp:
         temp = Path(temp)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -204,7 +204,10 @@ async def main():
                             if await evaluate(expression):
                                 return
                             await asyncio.sleep(0.1)
-                        raise AssertionError(expression)
+                        status = await evaluate(
+                            "document.getElementById('save-message').textContent"
+                        )
+                        raise AssertionError(f"{expression} (save message: {status!r})")
 
                     await call(
                         "Page.addScriptToEvaluateOnNewDocument",
@@ -331,7 +334,7 @@ async def main():
                         "window.mapTestLongitude=Number(document.getElementById('longitude').value);true"
                     )
                     await evaluate(
-                        "document.querySelectorAll('.rotation-enabled')[0].checked=false;document.querySelectorAll('.rotation-enabled')[1].checked=false;document.getElementById('dst').value='on';document.getElementById('dst').dispatchEvent(new Event('input',{bubbles:true}));true"
+                        "for(const slider of [...document.querySelectorAll('.rotation-seconds')].slice(0,2)){slider.value=0;slider.dispatchEvent(new Event('input',{bubbles:true}));}document.getElementById('dst').value='on';document.getElementById('dst').dispatchEvent(new Event('input',{bubbles:true}));true"
                     )
                     await wait(
                         "document.getElementById('save-message').textContent==='Saved'"
@@ -344,7 +347,10 @@ async def main():
                     )
                     assert len(timezone_requests) == 1
                     assert await evaluate(
-                        "state.config.rotations.map(r=>r.source).join(',')==='time,date,outdoor'"
+                        "state.config.rotations.map(r=>`${r.source}:${r.seconds}:${r.enabled}`).join(',')==='time:10:false,date:3:false,outdoor:5:true'"
+                    )
+                    assert await evaluate(
+                        "document.querySelector('.rotation-row output').textContent==='Never'"
                     )
                     await evaluate(
                         "document.getElementById('timezone').value='Asia/Tokyo';document.getElementById('timezone').dispatchEvent(new Event('input',{bubbles:true}));true"

@@ -1,4 +1,4 @@
-use crate::{APP, FLASH_BUSY, Ordering};
+use crate::{APP, app_changed};
 use clock_app::{
     Settings,
     storage::{PARTITION_SIZE, Storage, Store},
@@ -7,14 +7,17 @@ use core::cell::RefCell;
 use embassy_sync::{
     blocking_mutex::{Mutex, raw::CriticalSectionRawMutex},
     mutex::{Mutex as AsyncMutex, MutexGuard},
+    signal::Signal,
 };
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, with_timeout};
 use embedded_storage::nor_flash::NorFlash;
 use esp_bootloader_esp_idf::partitions::{
     self, AppPartitionSubType, DataPartitionSubType, PartitionTable, PartitionType,
 };
 use esp_storage::{FlashStorage, FlashStorageError};
 
+/// Signalled when a configuration save may be pending.
+pub static WORK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Serializes settings saves and OTA writes.
 static OPERATION: AsyncMutex<CriticalSectionRawMutex, ()> = AsyncMutex::new(());
 static FLASH: Mutex<CriticalSectionRawMutex, RefCell<Option<FlashStorage<'static>>>> =
@@ -23,19 +26,11 @@ pub fn with_flash<T>(f: impl FnOnce(&mut FlashStorage<'static>) -> T) -> T {
     FLASH.lock(|flash| f(flash.borrow_mut().as_mut().unwrap()))
 }
 
-/// Exclusive flash access with the tubes blanked. Flash erase can suspend cache and
-/// interrupts, so a known blank frame is published first. Dropping it resumes the display.
-pub struct Quiet(#[allow(dead_code)] MutexGuard<'static, CriticalSectionRawMutex, ()>);
-impl Drop for Quiet {
-    fn drop(&mut self) {
-        FLASH_BUSY.store(false, Ordering::Relaxed);
-    }
-}
-pub async fn quiet() -> Quiet {
-    let operation = OPERATION.lock().await;
-    FLASH_BUSY.store(true, Ordering::Relaxed);
-    Timer::after(Duration::from_millis(25)).await;
-    Quiet(operation)
+/// Exclusive flash access. The display needs no blanking: flash operations suspend the
+/// cache and interrupts, which stalls the CPU, but the DMA keeps replaying the current frame
+/// from internal RAM. At most a crossfade pauses for the length of an erase.
+pub async fn exclusive() -> MutexGuard<'static, CriticalSectionRawMutex, ()> {
+    OPERATION.lock().await
 }
 
 /// Read the partition table into `buffer`.
@@ -104,16 +99,19 @@ pub fn open(mut flash: FlashStorage<'static>) -> (Option<Store<Flash>>, Option<S
 #[embassy_executor::task]
 pub async fn worker(mut store: Option<Store<Flash>>) {
     loop {
+        crate::woke(crate::Task::Storage);
         let pending = APP.lock().await.as_ref().unwrap().pending.clone();
         if let Some((version, settings)) = pending {
-            let quiet = quiet().await;
+            let operation = exclusive().await;
             let ok = store
                 .as_mut()
                 .is_some_and(|s| s.save(version, &settings).is_ok());
-            drop(quiet);
+            drop(operation);
             APP.lock().await.as_mut().unwrap().saved(version, ok);
+            app_changed();
+            continue;
         }
-        Timer::after(Duration::from_millis(20)).await;
+        let _ = with_timeout(Duration::from_secs(1), WORK.wait()).await;
     }
 }
 

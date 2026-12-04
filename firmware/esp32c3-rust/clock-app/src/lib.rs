@@ -11,7 +11,7 @@ pub mod tls;
 pub mod weather;
 pub mod wifi;
 use display_core::{
-    Config, Engine, Frame, MAX_SOURCES, OUTDOOR, Plan, Reading, WeatherConfig, plan, render_local,
+    Config, Engine, Frame, MAX_SOURCES, OUTDOOR, Plan, Reading, Scene, WeatherConfig, render_local,
 };
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
@@ -84,10 +84,14 @@ pub struct Health {
     pub syncs: u32,
     pub reconnects: u32,
     pub free_heap: u32,
-    pub missed_phases: u64,
     pub chip_temperature_celsius: Option<f32>,
     pub firmware_slot: Option<u8>,
-    pub max_shift_us: u32,
+    /// Device output: frame buffers encoded, and the longest encode.
+    pub frame_rebuilds: u64,
+    pub max_rebuild_us: u32,
+    /// Device task wakeups by task name, besides the application's own ticks.
+    #[serde(skip)]
+    pub wakeups: Vec<(&'static str, u32), 12>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
@@ -102,7 +106,7 @@ pub struct Snapshot {
     pub save_failed: bool,
     pub uptime_ms: u64,
     pub epoch_seconds: i64,
-    pub frames: u64,
+    pub ticks: u64,
     pub simulation: bool,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -113,7 +117,6 @@ pub struct Simulation {
 }
 
 pub struct App {
-    pub display_lateness: telemetry::LatencyHistogram,
     pub boot_time_seconds: Option<i64>,
     pub settings: Settings,
     pub version: u32,
@@ -124,23 +127,31 @@ pub struct App {
     timezone_cache: display_core::timezone::Cache,
     pub mix: u16,
     pub plan: Plan,
+    /// The transition the device output plans its own frames from.
+    pub scene: Scene,
     pub readings: Vec<Reading, MAX_SOURCES>,
     pub weather: weather::WeatherState,
     pub health: Health,
     pub simulation: Simulation,
     pub epoch_seconds: i64,
     pub now_ms: u64,
-    pub frames: u64,
+    pub ticks: u64,
     pub event_id: u64,
     event_bucket: u64,
 }
+/// Milliseconds until the rendered frame can next change by itself: the colon and stale
+/// blinks switch on half seconds of wall time, and rotations advance on whole seconds of
+/// monotonic time (see `display_core::render_local`). Crossfades are planned by the output.
+pub fn next_tick_ms(epoch_ms: i64, now_ms: u64) -> u64 {
+    (500 - epoch_ms.rem_euclid(500) as u64).min(1000 - now_ms % 1000)
+}
+
 impl App {
     pub fn new(settings: Settings, version: u32) -> Self {
         let engine = Engine::default();
-        let initial = plan(&engine.current, &engine.previous, 1000);
+        let scene = engine.scene(0);
         Self {
             boot_time_seconds: None,
-            display_lateness: telemetry::LatencyHistogram::default(),
             settings,
             version,
             pending: None,
@@ -149,14 +160,15 @@ impl App {
             engine,
             timezone_cache: Default::default(),
             mix: 1000,
-            plan: initial,
+            plan: scene.plan(0),
+            scene,
             readings: Vec::new(),
             weather: weather::WeatherState::default(),
             health: Health::default(),
             simulation: Simulation::default(),
             epoch_seconds: 0,
             now_ms: 0,
-            frames: 0,
+            ticks: 0,
             event_id: 0,
             event_bucket: u64::MAX,
         }
@@ -200,8 +212,9 @@ impl App {
             stale,
         );
         self.mix = self.engine.update(f, now_ms, self.settings.config.blend_ms);
-        self.plan = plan(&self.engine.current, &self.engine.previous, self.mix);
-        self.frames += 1;
+        self.scene = self.engine.scene(self.settings.config.blend_ms);
+        self.plan = self.scene.plan(now_ms);
+        self.ticks += 1;
         if self.event_bucket != now_ms / 200 {
             self.event_bucket = now_ms / 200;
             self.event_id += 1;
@@ -312,7 +325,7 @@ impl App {
             save_failed: self.save_failed,
             uptime_ms: self.now_ms,
             epoch_seconds: self.epoch_seconds,
-            frames: self.frames,
+            ticks: self.ticks,
             simulation,
         }
     }
@@ -350,32 +363,36 @@ impl App {
             "counter",
             self.health.reconnects
         );
-        metric!("nixie_display_frames_total", "counter", self.frames);
         metric!(
-            "nixie_display_missed_phases_total",
-            "counter",
-            self.health.missed_phases
+            "nixie_display_brightness_percent",
+            "gauge",
+            self.engine.current.brightness
         );
-        let _ = writeln!(out, "# TYPE nixie_display_lateness_seconds histogram");
-        let mut count = 0;
-        for (i, label) in telemetry::LATENCY_LABELS.iter().enumerate() {
-            count += self.display_lateness.bins[i];
-            let _ = writeln!(
-                out,
-                "nixie_display_lateness_seconds_bucket{{le=\"{label}\"}} {count}"
-            );
-        }
-        count += self.display_lateness.bins[telemetry::BINS - 1];
+        metric!(
+            "nixie_display_night",
+            "gauge",
+            self.engine.current.dimmed as u8
+        );
         let _ = writeln!(
             out,
-            "nixie_display_lateness_seconds_bucket{{le=\"+Inf\"}} {count}\nnixie_display_lateness_seconds_sum {:.6}\nnixie_display_lateness_seconds_count {count}",
-            self.display_lateness.sum_us as f64 / 1_000_000.0
+            "# TYPE nixie_task_wakeups_total counter\nnixie_task_wakeups_total{{task=\"application\"}} {}",
+            self.ticks
         );
-        metric!(
-            "nixie_display_max_shift_seconds",
-            "gauge",
-            self.health.max_shift_us as f64 / 1_000_000.0
-        );
+        for (task, count) in &self.health.wakeups {
+            let _ = writeln!(out, "nixie_task_wakeups_total{{task=\"{task}\"}} {count}");
+        }
+        if !simulation {
+            metric!(
+                "nixie_display_frame_rebuilds_total",
+                "counter",
+                self.health.frame_rebuilds
+            );
+            metric!(
+                "nixie_display_max_rebuild_seconds",
+                "gauge",
+                self.health.max_rebuild_us as f64 / 1_000_000.0
+            );
+        }
         metric!("nixie_ntp_sync_count_total", "counter", self.health.syncs);
         metric!(
             "nixie_last_ntp_sync_timestamp_seconds",
@@ -486,6 +503,35 @@ mod transaction_tests {
         assert_eq!(app.version, 3);
         assert_eq!(app.settings, old);
         assert!(app.save_failed);
+    }
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    #[test]
+    fn frames_change_only_at_tick_boundaries() {
+        let config = display_core::Config::default();
+        for stale in [false, true] {
+            // Wall time deliberately unaligned with monotonic time.
+            let (offset, mut now) = (1_796_000_000_123i64, 0u64);
+            while now < 30_000 {
+                let wait = next_tick_ms(offset + now as i64, now);
+                assert!((1..=500).contains(&wait));
+                let frame =
+                    |t: u64| display_core::render(&config, &[], offset + t as i64, t, stale);
+                let shown = frame(now);
+                for t in now + 1..now + wait {
+                    assert_eq!(
+                        frame(t),
+                        shown,
+                        "frame changed at {t} before tick at {}",
+                        now + wait
+                    );
+                }
+                now += wait;
+            }
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import urllib.error
+import time
 import urllib.request
 from build import token as read_token
 
@@ -56,8 +57,16 @@ def main():
         req = urllib.request.Request(
             base + path, data=data, headers=headers, method="PUT"
         )
-        with opener.open(req, timeout=30) as response:
-            return json.load(response)
+        # The clock serves a few connections at a time; a browser tab can hold them all.
+        # A refused connection never reached the clock, so retrying it is safe.
+        for attempt in range(20):
+            try:
+                with opener.open(req, timeout=30) as response:
+                    return json.load(response)
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, ConnectionRefusedError) or attempt == 19:
+                    raise
+                time.sleep(0.25)
 
     try:
         request(

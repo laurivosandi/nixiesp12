@@ -14,7 +14,8 @@ use embassy_net::{
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write;
 use esp_radio::wifi::{
-    AuthenticationMethod, Interface, WifiController, ap::AccessPointConfig, sta::StationConfig,
+    AuthenticationMethod, Interface, PowerSaveMode, WifiController, ap::AccessPointConfig,
+    sta::StationConfig,
 };
 use portable_atomic::{AtomicUsize, Ordering};
 use static_cell::StaticCell;
@@ -96,6 +97,7 @@ async fn wifi(mut controller: WifiController<'static>, stack: Stack<'static>, se
     let mut ap = false;
     let mut failures = 0u32;
     loop {
+        crate::woke(crate::Task::Wifi);
         let credentials = APP
             .lock()
             .await
@@ -178,6 +180,11 @@ async fn wifi(mut controller: WifiController<'static>, stack: Stack<'static>, se
                 let _ = controller.set_config(&configuration(&credentials, false, seed));
                 continue;
             }
+            // Modem sleep: the radio wakes for each DTIM beacon instead of listening all the
+            // time. Replies may wait up to a beacon interval (~100 ms); the radio runs cooler.
+            if let Err(e) = controller.set_power_saving(PowerSaveMode::Minimum) {
+                log::warn!("Wi-Fi power saving unavailable: {e:?}");
+            }
         }
         if let Some(config) = stack.config_v4() {
             let mut g = APP.lock().await;
@@ -211,6 +218,7 @@ async fn http_worker(stack: Stack<'static>, ap: bool) {
             Timer::after_millis(100).await;
             continue;
         }
+        crate::woke(crate::Task::Http);
         let req = with_timeout(Duration::from_secs(3), http::read_request(&mut socket)).await;
         if let Ok(Ok(req)) = req {
             let counter = if ap { &AP_EVENTS } else { &STA_EVENTS };
@@ -246,6 +254,9 @@ async fn http_worker(stack: Stack<'static>, ap: bool) {
                     http::route(g.as_mut().unwrap(), &req, false, &mut out)
                 }
             };
+            if req.method != "GET" {
+                crate::app_changed();
+            }
             let events = response.events;
             if matches!(
                 with_timeout(
@@ -259,6 +270,7 @@ async fn http_worker(stack: Stack<'static>, ap: bool) {
             {
                 let mut cursor = http::EventCursor::new(stream);
                 loop {
+                    crate::woke(crate::Task::Events);
                     let n = cursor.next(APP.lock().await.as_ref().unwrap(), false, &mut out);
                     if let Some(n) = n
                         && !matches!(
@@ -306,6 +318,7 @@ async fn sntp(stack: Stack<'static>) {
     let mut server = heapless::String::<95>::new();
     loop {
         Timer::after_secs(1).await;
+        crate::woke(crate::Task::Sntp);
         let configured = APP
             .lock()
             .await
@@ -377,6 +390,7 @@ async fn sntp(stack: Stack<'static>) {
                 app.health.last_sync = epoch_ms / 1000;
                 app.health.syncs += 1;
             }
+            crate::app_changed();
             next = now + 3600 * 1000;
         } else {
             next = now + 30000;
@@ -398,6 +412,7 @@ async fn dhcp(stack: Stack<'static>) {
         let Ok((n, _)) = socket.recv_from(&mut packet).await else {
             continue;
         };
+        crate::woke(crate::Task::Dhcp);
         if n < 240
             || packet[0] != 1
             || packet[1] != 1
@@ -481,6 +496,7 @@ async fn captive_dns(stack: Stack<'static>) {
         let Ok((n, peer)) = socket.recv_from(&mut query).await else {
             continue;
         };
+        crate::woke(crate::Task::Dns);
         if let Some(size) = captive::dns_response(&query[..n], &mut response) {
             let _ = socket.send_to(&response[..size], peer).await;
         }

@@ -138,16 +138,16 @@ def main():
                 slow = socket.create_connection(("127.0.0.1", port))
                 slow.settimeout(5)
                 slow.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Slow: ")
-                before = request("/api/state")["frames"]
+                before = request("/api/state")["ticks"]
 
                 def scrape(_):
                     begin = time.monotonic()
-                    assert b"nixie_display_frames_total" in request("/metrics")
+                    assert b'nixie_task_wakeups_total{task="application"}' in request("/metrics")
                     return time.monotonic() - begin
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                     times = list(pool.map(scrape, range(200)))
-                assert request("/api/state")["frames"] > before
+                assert request("/api/state")["ticks"] > before
                 # Idle preconnects and abandoned partial requests close without a queued 400.
                 assert idle.recv(1) == b""
                 assert slow.recv(1) == b""
@@ -189,7 +189,7 @@ def main():
                 for line in (temp / "frames.jsonl").read_text().splitlines():
                     plan = json.loads(line)
                     phases = plan["phases"][: plan["len"]]
-                    assert phases[-1]["until_us"] == 20000
+                    assert phases[-1]["until_us"] == 4608
             finally:
                 for connection, response in streams:
                     response.close()

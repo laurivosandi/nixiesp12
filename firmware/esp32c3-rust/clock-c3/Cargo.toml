@@ -35,3 +35,4 @@ heapless.workspace = true
 rand_core = "=0.6.4"
 embedded-tls = { version = "=0.19.0", default-features = false }
 portable-atomic = "=1.15.0"
+critical-section = "=1.2.0"

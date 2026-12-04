@@ -6,8 +6,12 @@ use clock_app::{
 use core::fmt::Write as _;
 use display_core::WeatherConfig;
 use embassy_net::{Stack, dns::DnsQueryType, tcp::TcpSocket};
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
+use embassy_time::{Duration, with_timeout};
 use embedded_io_async::Write;
+
+/// Signalled when the application changes, so a new location is fetched promptly.
+pub static WORK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 struct RadioRng;
 impl rand_core::RngCore for RadioRng {
@@ -95,7 +99,8 @@ pub async fn worker(stack: Stack<'static>) {
         body: [0; weather::BODY_LIMIT],
     };
     loop {
-        Timer::after_millis(500).await;
+        let _ = with_timeout(Duration::from_secs(5), WORK.wait()).await;
+        crate::woke(crate::Task::Weather);
         let Some((config, epoch)) = APP.lock().await.as_ref().unwrap().weather_job() else {
             continue;
         };
@@ -111,5 +116,6 @@ pub async fn worker(stack: Stack<'static>) {
             body,
             esp_hal::rng::Rng::new().random(),
         );
+        crate::app_changed();
     }
 }

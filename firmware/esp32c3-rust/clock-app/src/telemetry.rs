@@ -1,38 +1,7 @@
-//! Fixed-memory display latency observations, recorded without allocation or floats.
-use serde::Serialize;
-pub const LATENCY_US: [u32; 11] = [
-    50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 50000, 100000,
-];
-pub const LATENCY_LABELS: [&str; 11] = [
-    "0.00005", "0.0001", "0.00025", "0.0005", "0.001", "0.0025", "0.005", "0.01", "0.02", "0.05",
-    "0.1",
-];
-/// One bin per bound plus the overflow (+Inf) bin.
-pub const BINS: usize = LATENCY_US.len() + 1;
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-pub struct LatencyHistogram {
-    pub bins: [u64; BINS],
-    pub sum_us: u64,
-}
-impl LatencyHistogram {
-    pub const fn new() -> Self {
-        Self {
-            bins: [0; BINS],
-            sum_us: 0,
-        }
-    }
-    pub fn observe(&mut self, us: u32) {
-        let bucket = LATENCY_US
-            .iter()
-            .position(|bound| us <= *bound)
-            .unwrap_or(LATENCY_US.len());
-        self.bins[bucket] += 1;
-        self.sum_us += us as u64;
-    }
-}
-
+//! Telemetry tests: Prometheus output format and bounds.
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use crate::{App, Settings};
     #[test]
     fn boot_time_latches_only_at_first_valid_sync() {
@@ -49,35 +18,41 @@ mod tests {
         assert_eq!(app.boot_time_seconds, Some(1_800_000_000));
     }
     #[test]
-    fn prometheus_histogram_has_cumulative_buckets_and_si_units() {
+    fn prometheus_output_uses_si_units_and_escapes_labels() {
         let mut app = App::new(Settings::default(), 0);
-        for value in [0, 50, 51, 1000, 54_834, 200_000] {
-            app.display_lateness.observe(value);
-        }
+        app.health.max_rebuild_us = 195;
         app.health.chip_temperature_celsius = Some(42.5);
         app.health.ip = display_core::text("10.253.0.135");
+        app.health.wakeups.push(("display", 7)).unwrap();
         app.weather.error = display_core::text("TLS \"failed\"\\retry\n");
         let mut out = heapless::String::new();
         app.metrics(&mut out, false);
-        assert!(out.contains("# TYPE nixie_display_lateness_seconds histogram\n"));
-        assert!(out.contains("nixie_display_lateness_seconds_bucket{le=\"0.00005\"} 2\n"));
-        assert!(out.contains("nixie_display_lateness_seconds_bucket{le=\"0.1\"} 5\n"));
-        assert!(out.contains("nixie_display_lateness_seconds_bucket{le=\"+Inf\"} 6\n"));
-        assert!(out.contains("nixie_display_lateness_seconds_sum 0.255935\n"));
+        assert!(out.contains("nixie_display_max_rebuild_seconds 0.000195\n"));
         assert!(out.contains("nixie_chip_temperature_celsius 42.5\n"));
+        assert!(out.contains("nixie_task_wakeups_total{task=\"application\"} 0\n"));
+        assert!(out.contains("nixie_task_wakeups_total{task=\"display\"} 7\n"));
+        assert!(out.contains("nixie_display_brightness_percent "));
+        // Each metric family is contiguous, as the exposition format requires.
+        let mut seen = std::vec::Vec::new();
+        for line in out.lines().filter(|l| !l.starts_with('#')) {
+            let family = line.split(['{', ' ']).next().unwrap();
+            if seen.last() != Some(&family) {
+                assert!(!seen.contains(&family), "{family} split");
+                seen.push(family);
+            }
+        }
         assert!(out.contains("error=\"TLS \\\"failed\\\"\\\\retry\\n\""));
         assert!(!out.contains("10.253.0.135"));
         assert!(!out.contains("nixie_uptime"));
-        assert!(!out.contains("max_lateness"));
         assert!(!out.contains("nixie_boot_time_seconds"));
         // Largest counter widths and escaped error label must fit the bounded response.
         app.boot_time_seconds = Some(i64::MAX);
         app.epoch_seconds = i64::MAX;
         app.now_ms = u64::MAX;
-        app.frames = u64::MAX;
-        app.health.missed_phases = u64::MAX;
-        app.display_lateness.bins = [u32::MAX as u64; super::BINS];
-        app.display_lateness.sum_us = u64::MAX;
+        app.ticks = u64::MAX;
+        app.health.frame_rebuilds = u64::MAX;
+        app.health.wakeups.clear();
+        while app.health.wakeups.push(("temperature", u32::MAX)).is_ok() {}
         app.weather.error = core::iter::repeat_n('"', 95).collect();
         out.clear();
         app.metrics(&mut out, false);

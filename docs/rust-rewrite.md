@@ -2,17 +2,17 @@
 
 Date: 2026-11-30. Status: shared Rust application and Linux executable implemented; C3 firmware builds. See the [implementation README](../firmware/esp32c3-rust/README.md) for commands and validation. Physical C3 timing and soak validation remain outstanding.
 
-Develop most of the application as an ordinary Linux executable, then deploy the same Rust application logic and web UI to the existing ESP32-C3. Production adds Wi-Fi/PHY blobs, flash storage and a small timer-driven bit-banged Nixie output adapter. Keep the LilyGO T-01C3 and existing display wiring. The [Rust workspace README](../firmware/esp32c3-rust/README.md) documents the implemented behavior, build and API. Earlier firmware reviews informed the timing and ownership requirements below.
+Develop most of the application as an ordinary Linux executable, then deploy the same Rust application logic and web UI to the existing ESP32-C3. Production adds Wi-Fi/PHY blobs, flash storage and an I2S/DMA Nixie output adapter. Keep the LilyGO T-01C3 and existing display wiring. The [Rust workspace README](../firmware/esp32c3-rust/README.md) documents the implemented behavior, build and API. Earlier firmware reviews informed the timing and ownership requirements below.
 
 The ESP32-C3 is the production target. It has one CPU core: Wi-Fi, display output and application services share it. There is no separate radio CPU available for application work, and this plan requires no board replacement. See [Espressif's C3 specification](https://www.espressif.com/en/products/socs/esp32-c3).
 
-The current implementation has completed a hardware OTA switch from slot 0 to slot 1 with settings retained. GPIO output remains bit-banged; repeating DMA waveform playback is deferred to a separate change.
+The current implementation has completed a hardware OTA switch from slot 0 to slot 1 with settings retained. Display output has moved from bit-banged GPIO to I2S with DMA replaying a frame buffer; see [C3 display output](#c3-display-output-i2s-and-dma).
 
 ## Target stack
 
 Use a portable `no_std` Rust application library with a native Linux `std` runner and an embedded runner using `esp-hal`, `esp-rtos`, Embassy async tasks, `esp-radio` and `embassy-net`. Remove Arduino, WiFiManager and FreeRTOS from the replacement application. Use a clean Rust-only flash layout and settings format; no legacy imports or partition compatibility.
 
-`esp-radio` retains precompiled radio drivers and requires an allocator and a preemptive scheduler. Start `esp-rtos` before initializing the radio. Embassy tasks on a shared executor cooperate; long synchronous work still blocks that executor. Use hardware timers to schedule short display updates, bounded GPIO shifts and yielding application work. The upstream radio documentation requires optimization level 2 or 3, including appropriate development-profile overrides. See [esp-radio requirements](https://docs.espressif.com/projects/rust/esp-radio/0.18.0/esp32c3/esp_radio/index.html) and [esp-rtos Embassy integration](https://docs.espressif.com/projects/rust/esp-rtos/0.2.0/esp32c3/esp_rtos/index.html).
+`esp-radio` retains precompiled radio drivers and requires an allocator and a preemptive scheduler. Start `esp-rtos` before initializing the radio. Embassy tasks on a shared executor cooperate; long synchronous work still blocks that executor. Display timing is left to I2S and DMA, so the CPU only prepares frames and does yielding application work. The upstream radio documentation requires optimization level 2 or 3, including appropriate development-profile overrides. See [esp-radio requirements](https://docs.espressif.com/projects/rust/esp-radio/0.18.0/esp32c3/esp_radio/index.html) and [esp-rtos Embassy integration](https://docs.espressif.com/projects/rust/esp-rtos/0.2.0/esp32c3/esp_rtos/index.html).
 
 Use `embassy-net` for DHCP, DNS, TCP and UDP; implement SNTP and bounded HTTP services above it. See [network stack capabilities](https://docs.embassy.dev/embassy-net/git/default/index.html). Select a mutually compatible released crate set during bring-up and commit `Cargo.lock`, `rust-toolchain.toml`, target configuration and enabled features. The documentation versions above are references, not an assertion that those versions form a compatible dependency set.
 
@@ -28,7 +28,7 @@ Proposed workspace under `firmware/esp32c3-rust/`:
 | `clock-app` | Shared service logic: configuration validation, HTTP routes/serialization, SSE events, weather fetching/parsing policy, cached readings and telemetry |
 | `web/` | One set of HTML/CSS/JS assets embedded in both executables, including the SVG preview |
 | `clock-host` | Thin Linux runner: native TCP/TLS, timers, files, injected data and a recording/display-preview output adapter |
-| `clock-c3` | Thin C3 runner: Embassy sockets/TLS, radio, timers, flash and GPIO bit-banging |
+| `clock-c3` | Thin C3 runner: Embassy sockets/TLS, radio, timers, flash and I2S/DMA display output |
 
 Define explicit configuration, reading, time, frame-plan and telemetry types. Keep platform adapters small: clock/timer, byte-stream transport, storage, network status and display output. Share bounded HTTP parsing, routing, weather decoding and configuration state machines; platform-specific socket/executor types stay in runners. Keep civil-time conversion behind an adapter; use the shared offline IANA database and Automatic/On/Off DST modes.
 
@@ -51,7 +51,7 @@ flowchart LR
     Time --> Model
     Readings --> Model
     Model --> Mailbox[Latest frame plan]
-    Mailbox --> Display[Linux recording sink OR C3 timer / bit-banged GPIO]
+    Mailbox --> Display[Linux recording sink OR C3 I2S + DMA frame buffer]
     Display --> Stats[Telemetry snapshot]
     Stats --> Metrics[Metrics HTTP]
     Model --> Preview[Host SVG preview]
@@ -100,13 +100,21 @@ Use the same fetch/parse/cache state machine on Linux and C3 with transport adap
 
 Add live-fetch and fixture modes locally. Cover positive/negative/zero temperatures, missing fields, unknown fields, reordered/chunked JSON, bad units, stale data, disconnects and retries. Production polls weather with bounded buffers and yields to display/network work. Keep the provider interface replaceable, but ship one provider initially; a proxy is not required for this payload.
 
-## C3 bit-banged output and scheduling
+## C3 display output: I2S and DMA
 
-Use the existing data GPIO 2, shift clock GPIO 20 and latch GPIO 9 after confirming wiring. Shift all 48 bits with direct GPIO operations, then toggle latch only after the entire word is ready. A preemption during shifting can delay output but must never cause an independent latch to capture half a word. This removes the old race between a separately scheduled RMT latch edge and unfinished replacement data.
+The existing wiring is unchanged: data GPIO 2 (SER), shift clock GPIO 20 (SRCLK) and latch GPIO 9 (RCLK) drive the 74HC595 chain. I2S0 runs in TDM mode with three 16-bit channels, so one I2S frame is exactly one 48-bit word: BCLK drives SRCLK, DOUT drives SER and a one-bit WS pulse drives RCLK. Every word therefore latches by itself at its boundary, and no latch edge can capture half a word. The I2S clock comes from the fixed 160 MHz PLL, independent of the CPU clock: BCLK is 8/3 MHz and a word lasts 18 µs.
 
-Drive brightness/blending as a bounded sequence of complete latched states and timer deadlines within the nominal 20 ms frame. Precompute plans outside the timing path. Start with static output, then add blanking/dimming and blending only as measurements permit. Never busy-wait for the full frame or disable interrupts across brightness intervals. Keep timer interrupt work bounded and allocation-free; establish any short GPIO critical section's measured upper bound and radio impact before using it. The same state sequence must be recordable by the Linux sink.
+A display frame is 256 words (4.6 ms, about 217 Hz). Brightness and crossfade are runs of complete words: old digits, new digits, then blank. Brightness is squared to approximate perceived lightness. The crossfade splits the lit time linearly, so a tube's total light stays constant; a perceptual (squared) split was tried and visibly dimmed changing tubes mid-fade. At boot, a slow probe samples the pins from the CPU, emulating the 74HC595, to confirm where WS latches within the I2S frame; the encoder (`display-core::i2s_frame`) compensates for that offset.
 
-Use absolute deadlines to avoid drift. If late, discard obsolete phases/frames, emit a complete safe state and resynchronize instead of replaying a backlog. Record deadline misses, maximum lateness and shift duration. Restrict very short phases that cannot meet measured shift-time and scheduling margins; Linux preview must show the same supported effect limits. Flash erases and radio interrupts remain timing risks on one core. Measure them under load, and simplify effects or narrow brightness resolution if necessary. A measured, bounded service is the objective; do not claim a hard real-time guarantee from task priority alone. Hardware SPI/RMT is a fallback only if GPIO measurements show it is necessary, behind the same output interface.
+Two frame buffers each have a ring of DMA descriptors that loops on itself, so a still frame needs no CPU at all. To show a new frame, the display task encodes it into the idle buffer and relinks the live ring's last descriptor to the other ring, a single word write that the DMA follows at the frame boundary. The old buffer is reused only after the GDMA current-descriptor registers show that the DMA has left it. A switch not confirmed within three frames is counted and logged; none has been observed.
+
+The application publishes a scene (previous and current digits, brightness and crossfade start/duration) whenever its tick changes it. The application ticks only when the frame can change by itself (half-second blinks, whole-second rotations) or when an HTTP write, save, weather result or time sync changes its state; the storage and weather workers likewise wait for signals instead of polling. The display task plans every frame from the scene while a crossfade runs, and otherwise sleeps until the application signals a change. Flash writes do not blank the tubes: they stall the CPU, but the DMA keeps replaying the current frame from internal RAM, so at most a crossfade pauses. Telemetry reports frame rebuilds and the longest encode; scheduling lateness no longer affects the output, so the earlier lateness and missed-phase metrics were removed.
+
+Bit-banged GPIO with timer deadlines and quad SPI were tried first. Bit-banging made every phase depend on task scheduling, and SPI restarts left 100–500 µs gaps between transfers, which stretched the final phase.
+
+## Power
+
+The CPU runs at 80 MHz; encoding a frame takes about 0.4 ms of the 4.6 ms frame. Idle Embassy executors wait for interrupts. The station uses Wi-Fi modem sleep (`PowerSaveMode::Minimum`): the radio wakes for each DTIM beacon, so the first request after a quiet period can take a few hundred milliseconds. Light and deep sleep would stop the I2S clock and blank the tubes, so they are not used. The tubes' high-voltage supply dominates the clock's power draw in any case.
 
 ## Implementation sequence and exit gates
 
@@ -114,7 +122,7 @@ Use absolute deadlines to avoid drift. If late, discard obsolete phases/frames, 
 
 2. **Build the shared application and Linux executable first.** Port `clock_model.c` and its boundary cases into `display-core`, generalize rotations/readings and implement shared application services in `clock-app`. Share preview assets while preserving the existing simulator. Implement the common UI, bounded HTTP/SSE, configuration transactions, weather fixtures/live fetch and recording sink locally. Reuse rollover, time format, dimming, stale-time and persistence scenarios; add generic numeric formats and weather expiry. Gate: normal Linux development covers the application end to end without ESP hardware, and preview/output recordings follow the same frame plans.
 
-3. **Prove the C3 bit-banged adapter.** Bring up logging, timers and static output with Wi-Fi initially off. Implement the output contract above and compare emitted 48-bit values against host recordings. Gate: logic-analyzer evidence for correct digit/colon/sign encoding, complete-word latch edges and measured lateness across supported effects, first alone and then under radio traffic.
+3. **Prove the C3 bit-banged adapter.** Bring up logging, timers and static output with Wi-Fi initially off. Implement the output contract above and compare emitted 48-bit values against host recordings. Gate: logic-analyzer evidence for correct digit/colon/sign encoding, complete-word latch edges and phase durations across supported effects, first alone and then under radio traffic. (Superseded by I2S output; the boot probe checks the latch position on the hardware.)
 
    Establish minimum phase durations from measured shift cost plus interrupt latency. No independent latch edge may occur while shifting. Validate missed-deadline recovery and ensure all normal plans fit the frame budget with a guard interval. Do not assume an exposed output-enable pin or require a board change.
 
@@ -124,9 +132,9 @@ Use absolute deadlines to avoid drift. If late, discard obsolete phases/frames, 
 
    Use a clean 4 MiB OTA flash layout: `otadata` at `0xe000`, 1,984 KiB application slots at `0x10000`/`0x200000`, and 8 KiB `nixier` settings at `0x3f0000`. No LittleFS/NVS import, old partition preservation or legacy rollback requirements. Gate: interrupted saves recover to a complete Rust configuration.
 
-6. **Qualify shared HTTP/SSE and telemetry on C3.** Enforce request, connection and stream budgets, and reserve metrics capacity. Expose uptime, sync/weather state, reconnects, missed frames/lateness, free/minimum heap and storage failures. Escape Prometheus labels and avoid changing display-state labels. Gate: slow streams, configuration traffic and repeated saves remain bounded without starving metrics or display output.
+6. **Qualify shared HTTP/SSE and telemetry on C3.** Enforce request, connection and stream budgets, and reserve metrics capacity. Expose uptime, sync/weather state, reconnects, frame rebuilds and encode time, free/minimum heap and storage failures. Escape Prometheus labels and avoid changing display-state labels. Gate: slow streams, configuration traffic and repeated saves remain bounded without starving metrics or display output.
 
-7. **Qualify the replacement.** Run a 24-hour concurrent scrape/configuration soak with Wi-Fi interruptions, NTP loss/corrections, reboot and interrupted configuration writes. Check all display modes and minimum/maximum brightness with a logic analyzer. Proposed initial service target: no failed scrapes and p99 scrape latency below 100 ms on a controlled LAN; record conditions and adjust explicitly if needed. Require every replacement shift to complete before its latch edge with a measured margin, and zero unsafe latch events. Track missed-frame counters and stable heap usage. Gate: documented results, pinned release artifacts and tested serial recovery before changing the default firmware.
+7. **Qualify the replacement.** Run a 24-hour concurrent scrape/configuration soak with Wi-Fi interruptions, NTP loss/corrections, reboot and interrupted configuration writes. Check all display modes and minimum/maximum brightness with a logic analyzer. Proposed initial service target: no failed scrapes and p99 scrape latency below 100 ms on a controlled LAN; record conditions and adjust explicitly if needed. Require every replacement shift to complete before its latch edge with a measured margin, and zero unsafe latch events. Track unconfirmed buffer switches and stable heap usage. Gate: documented results, pinned release artifacts and tested serial recovery before changing the default firmware.
 
 The native executable is the first usable deliverable. Display scheduling, radio contention and flash timing are the hardware-specific acceptance work. OTA now uses the inactive slot and Espressif boot metadata support, with bounded authenticated uploads and read-back image validation. The Device page supplies remote diagnostics and shared serial/SSE logs. Retain serial recovery; automatic runtime-health rollback is not configured.
 

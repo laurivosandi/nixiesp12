@@ -8,6 +8,7 @@ serde.workspace = true
 heapless.workspace = true
 chrono = { version = "=0.4.45", default-features = false }
 chrono-tz = { version = "=0.10.4", default-features = false }
+libm = "=0.2.16"
 
 [build-dependencies]
 chrono-tz = { version = "=0.10.4", default-features = false }
