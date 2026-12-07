@@ -1,0 +1,54 @@
+# The Linux harness with monitoring:
+#   docker compose up --build
+#   http://localhost:8080  clock UI (harness)
+#   http://localhost:9090  Prometheus (scrapes the Linux harness only)
+#   http://localhost:8787  Anafarg dashboards ("Nixie clocks")
+services:
+  clock-host:
+    build:
+      context: .
+      args:
+        # For a reproducible build: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # NIXIE_WEATHER=off: no internet. NIXIE_SETUP_AP=1: serve as the setup AP does.
+      # NIXIE_OTA_TOKEN: enables the browser update page.
+      NIXIE_WEATHER: ${NIXIE_WEATHER:-on}
+      NIXIE_SETUP_AP: ${NIXIE_SETUP_AP:-0}
+      NIXIE_OTA_TOKEN: ${NIXIE_OTA_TOKEN:-}
+    volumes:
+      # Settings survive restarts.
+      - settings:/data
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - metrics:/prometheus
+    restart: unless-stopped
+
+  anafarg:
+    image: ghcr.io/codemowers/anafarg:v0.2.0@sha256:44ac738707f4bc28a7236a62537585e0c5c867309729cd6aacc0ab9a2ad51727
+    command:
+      - -no-kube
+      - -auth-mode=anonymous
+      - -resources=/dashboards
+      - -prometheus=monitoring/prometheus=http://prometheus:9090
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./monitoring/dashboards:/dashboards:ro
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+volumes:
+  settings:
+  metrics:

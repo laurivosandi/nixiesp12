@@ -6,44 +6,112 @@
     <title>Nixie</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
-  <body>
+  <body class="landing">
     <header>
       <a class="brand" href="/">nixie</a>
       <div class="header-links">
-        <span id="connection" class="connection">Connecting</span><a href="/device">Device</a>
+        <span id="connection" class="connection">Connecting</span
+        ><button
+          id="menu-button"
+          type="button"
+          class="menu-button"
+          aria-controls="menu"
+          aria-expanded="false"
+          aria-label="Settings"
+        >
+          <span></span><span></span><span></span>
+        </button>
       </div>
     </header>
     <main>
       <section class="preview" aria-label="Live clock model">
         <svg
           id="clock"
-          viewBox="0 35 980 315"
+          viewBox="0 40 980 375"
           role="img"
           aria-label="Six IN-12 tubes on a black circuit board"
         >
           <title>Nixie clock</title>
         </svg>
-        <div class="preview-bottom">
-          <span id="mode-label">—</span><span id="display-text" class="sr-only"></span
-          ><span id="brightness-label">—</span>
-        </div>
+        <span id="display-text" class="sr-only"></span>
       </section>
-      <details class="connection-settings" id="wifi-panel" open>
-        <summary>Wi-Fi connection</summary>
+    </main>
+    <!-- Open unless app.js runs, so Wi-Fi setup works even without it. -->
+    <aside id="menu" class="menu" aria-label="Settings" tabindex="-1">
+      <div class="menu-head" id="menu-head">
+        <h2>Settings</h2>
+        <a href="/device">Device</a
+        ><button id="menu-close" type="button" class="secondary" aria-label="Close settings">
+          ✕
+        </button>
+      </div>
+      <details id="location-picker" class="location-picker" open>
+        <summary>
+          <span>Location</span
+          ><span class="coords"
+            ><label for="latitude">Lat</label
+            ><input id="latitude" type="number" readonly tabindex="-1" /><label for="longitude"
+              >Lon</label
+            ><input id="longitude" type="number" readonly tabindex="-1"
+          /></span>
+        </summary>
+        <div class="location-search">
+          <input
+            id="location-query"
+            type="search"
+            maxlength="80"
+            placeholder="Town or city"
+            aria-label="Search for a place"
+          /><button id="location-search" type="button" class="secondary">Search</button>
+        </div>
+        <div id="location-results" class="location-results"></div>
+        <div
+          id="location-map"
+          class="location-map"
+          tabindex="0"
+          role="group"
+          aria-label="Weather location map. Tap a place or a point to select; drag to pan; arrow keys move, plus and minus zoom."
+        >
+          <canvas id="location-canvas" aria-hidden="true"></canvas>
+          <div class="location-zoom">
+            <button id="location-zoom-in" type="button" aria-label="Zoom in">+</button
+            ><button id="location-zoom-out" type="button" aria-label="Zoom out">−</button>
+          </div>
+        </div>
+        <p id="location-status" class="hint" role="status">
+          Tap a town, or any point. Drag to pan; scroll or pinch to zoom. Changes save
+          automatically.
+        </p>
+        <p class="hint">
+          Map:
+          <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener"
+            >Natural Earth</a
+          >. Places:
+          <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>
+          (CC BY 4.0). Both are built into the clock.
+        </p>
+      </details>
+
+      <section class="connection-settings" id="wifi-panel">
+        <h2>Wi-Fi</h2>
         <form id="wifi-settings" action="/setup/wifi" method="post">
           <div id="wifi-networks" hidden>
-            <label for="wifi-network">Wi-Fi network</label>
-            <div class="location-search">
-              <select id="wifi-network">
-                <option value="">Choose a network</option></select
+            <div class="wifi-list-head">
+              <span id="wifi-network-label">Wi-Fi network</span
               ><button id="wifi-scan" type="button" class="secondary">Scan</button>
             </div>
+            <div
+              id="wifi-network"
+              class="wifi-list"
+              role="radiogroup"
+              aria-labelledby="wifi-network-label"
+            ></div>
             <p id="wifi-scan-status" class="hint" role="status"></p>
           </div>
           <details id="wifi-manual" open>
             <summary>Hidden network / enter name</summary>
             <label for="wifi-ssid">Network name (SSID)</label
-            ><input id="wifi-ssid" name="ssid" maxlength="32" autocomplete="off" required />
+            ><input id="wifi-ssid" name="ssid" maxlength="32" autocomplete="off" />
           </details>
           <label for="wifi-password">Password</label
           ><input
@@ -51,46 +119,98 @@
             name="password"
             type="password"
             maxlength="63"
-            autocomplete="new-password"
+            autocomplete="current-password"
           /><button type="submit">Connect</button>
           <p id="wifi-message" role="status"></p>
+          <p id="wifi-join" role="status"></p>
         </form>
         <p class="hint">
           Credentials are saved on the device and never returned by the API. Leave the password
           empty for an open network.
         </p>
-      </details>
+        <div class="range-label">
+          <label for="tx-power">Transmit power</label><output id="tx-power-value"></output>
+        </div>
+        <input id="tx-power" type="range" min="8" max="80" step="2" value="34" />
+        <label class="check"
+          ><input id="power-save" type="checkbox" /> Power save (radio sleeps when idle)</label
+        >
+        <label class="check"
+          ><input id="metrics" type="checkbox" checked /> Prometheus metrics at /metrics</label
+        >
+        <p id="tx-power-status" class="hint" role="status"></p>
+      </section>
       <form id="settings">
         <div class="settings-grid">
           <section class="card">
-            <h2>Display</h2>
+            <h2>Clock</h2>
+            <label for="name">Clock name</label
+            ><input
+              id="name"
+              name="name"
+              maxlength="32"
+              autocomplete="off"
+              placeholder="Living room"
+            />
+            <p id="hostname-hint" class="hint"></p>
             <label for="hour_format">Time format</label
             ><select id="hour_format" name="hour_format">
               <option value="24">24 hour</option>
               <option value="12">12 hour</option>
             </select>
-            <div class="range-label">
-              <label for="brightness">Brightness</label><output id="brightness-value">100%</output>
-            </div>
-            <input id="brightness" name="brightness" type="range" min="0" max="100" value="100" />
-            <div class="range-label">
-              <label for="blend_ms">Crossfade</label><output id="blend_ms-value">200 ms</output>
-            </div>
-            <input
-              id="blend_ms"
-              name="blend_ms"
-              type="range"
-              min="0"
-              max="400"
-              step="10"
-              value="200"
-            />
+            <label for="timezone">Timezone</label
+            ><input
+              id="timezone"
+              list="timezones"
+              maxlength="95"
+              required
+              spellcheck="false"
+              placeholder="Search timezones"
+            /><datalist id="timezones"></datalist>
+            <label class="check"
+              ><input id="timezone-from-location" type="checkbox" /> Set timezone from
+              location</label
+            >
+            <label for="dst">Daylight saving time</label
+            ><select id="dst">
+              <option value="automatic">Automatic</option>
+              <option value="on">On · summer time</option>
+              <option value="off">Off · standard time</option>
+            </select>
+            <p id="timezone-status" class="hint" role="status"></p>
+            <label for="blink">Blink to warn</label
+            ><select id="blink" name="blink">
+              <option value="no_sync">When time is not synced</option>
+              <option value="no_link">When Wi-Fi is lost or time is not synced</option>
+              <option value="never">Never</option>
+            </select>
+            <details class="advanced">
+              <summary>Advanced</summary>
+              <label for="ntp_server">NTP server</label
+              ><input
+                id="ntp_server"
+                name="ntp_server"
+                maxlength="95"
+                required
+                spellcheck="false"
+              />
+              <div class="range-label">
+                <label for="ntp-interval">Time sync every</label
+                ><output id="ntp-interval-value">1 h</output>
+              </div>
+              <input id="ntp-interval" type="range" min="0" max="6" step="1" value="0" />
+            </details>
           </section>
           <section class="card">
-            <h2>Night</h2>
+            <h2>Brightness</h2>
+            <div class="range-label">
+              <label for="brightness">Daytime brightness</label
+              ><output id="brightness-value">100%</output>
+            </div>
+            <input id="brightness" name="brightness" type="range" min="0" max="100" value="100" />
             <div class="two-col">
               <div>
-                <label for="night_start">From</label
+                <label for="night_start">Night from</label
                 ><select id="night_start" name="night_start"></select>
               </div>
               <div>
@@ -99,7 +219,7 @@
               </div>
             </div>
             <div class="range-label">
-              <label for="night_brightness">Brightness</label
+              <label for="night_brightness">Night brightness</label
               ><output id="night_brightness-value">50%</output>
             </div>
             <input
@@ -124,111 +244,31 @@
               value="30"
             />
             <p class="hint">
-              Sunset and sunrise follow the weather location. Brightness ramps over the
-              transition, centred on each change. Same hours = off.
+              Sunset and sunrise follow the weather location. Brightness ramps over the transition,
+              centred on each change. Same hours = off.
             </p>
           </section>
           <section class="card">
-            <h2>Time</h2>
-            <label for="timezone">Timezone</label
-            ><input
-              id="timezone"
-              list="timezones"
-              maxlength="95"
-              required
-              spellcheck="false"
-              placeholder="Search timezones"
-            /><datalist id="timezones"></datalist>
-            <label class="check"
-              ><input id="timezone-from-location" type="checkbox" /> Set timezone from
-              location</label
-            >
-            <label for="dst">Daylight saving time</label
-            ><select id="dst">
-              <option value="automatic">Automatic</option>
-              <option value="on">On · summer time</option>
-              <option value="off">Off · standard time</option>
-            </select>
-            <p id="timezone-status" class="hint" role="status"></p>
-            <details class="advanced">
-              <summary>Advanced</summary>
-              <label for="ntp_server">NTP server</label
-              ><input
-                id="ntp_server"
-                name="ntp_server"
-                maxlength="95"
-                required
-                spellcheck="false"
-              />
-            </details>
-          </section>
-          <section class="card">
-            <h2>Display rotation</h2>
+            <h2>Display</h2>
             <div id="rotations"></div>
+            <div class="range-label">
+              <label for="blend_ms">Crossfade</label><output id="blend_ms-value">200 ms</output>
+            </div>
+            <input
+              id="blend_ms"
+              name="blend_ms"
+              type="range"
+              min="0"
+              max="400"
+              step="10"
+              value="200"
+            />
           </section>
           <section class="card">
             <h2>Weather</h2>
             <label class="check"
               ><input type="checkbox" id="weather-enabled" /> Show outdoor temperature</label
             >
-            <div class="two-col">
-              <div>
-                <label for="latitude">Latitude</label
-                ><input id="latitude" type="number" step="0.0001" min="-90" max="90" required />
-              </div>
-              <div>
-                <label for="longitude">Longitude</label
-                ><input id="longitude" type="number" step="0.0001" min="-180" max="180" required />
-              </div>
-            </div>
-            <details id="location-picker" class="location-picker">
-              <summary>Choose location on a map</summary>
-              <div class="location-search">
-                <input
-                  id="location-query"
-                  type="search"
-                  maxlength="80"
-                  placeholder="Town or city"
-                  aria-label="Search for a place"
-                /><button id="location-search" type="button" class="secondary">Search</button>
-              </div>
-              <div id="location-results" class="location-results"></div>
-              <div
-                id="location-map"
-                class="location-map"
-                tabindex="0"
-                role="group"
-                aria-label="Weather location map. Click or drag to select; arrow keys move, plus and minus zoom."
-              >
-                <div id="location-tiles" class="location-tiles" aria-hidden="true"></div>
-                <span class="location-marker" aria-hidden="true"></span>
-                <div class="location-zoom">
-                  <button id="location-zoom-in" type="button" aria-label="Zoom in">+</button
-                  ><button id="location-zoom-out" type="button" aria-label="Zoom out">−</button>
-                </div>
-                <a
-                  class="location-attribution"
-                  href="https://www.openstreetmap.org/copyright"
-                  target="_blank"
-                  rel="noopener"
-                  >© OpenStreetMap contributors</a
-                >
-              </div>
-              <p id="location-status" class="hint" role="status">
-                Click or drag to choose a location. Changes save automatically.
-              </p>
-              <p class="hint">
-                Place search:
-                <a
-                  href="https://open-meteo.com/en/docs/geocoding-api"
-                  target="_blank"
-                  rel="noopener"
-                  >Open-Meteo</a
-                >
-                / <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>.
-                Maps load in your browser when opened.
-              </p>
-            </details>
             <label for="weather-age">Maximum age (minutes)</label
             ><input id="weather-age" type="number" min="15" max="1440" required />
             <p id="weather-status" role="status">Waiting for weather…</p>
@@ -237,6 +277,71 @@
               <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>.
               Refreshes about every 15 minutes.
             </p>
+          </section>
+          <section class="card">
+            <h2>Tubes</h2>
+            <label for="tubes">In the sockets</label
+            ><select id="tubes" name="tubes">
+              <option value="in12">Six IN-12</option>
+              <option value="in15_seconds">Four IN-12, then IN-15A and IN-15B</option>
+            </select>
+            <p class="hint">
+              With IN-15s the last two show AM/PM (P, A) in 12-hour time, the temperature's sign, %
+              for humidity, and units such as kW or Hz.
+            </p>
+            <label class="check"
+              ><input id="cathode-cycle" type="checkbox" /> Anti-poisoning sweep for the first 10
+              seconds of each hour</label
+            >
+            <label class="check"
+              ><input id="cathode-one-tube" type="checkbox" /> One tube at a time (for overdriven
+              tubes)</label
+            >
+            <p class="hint">
+              The sweep lights every cathode 0–9 of every tube in turn about 109 times a second, at
+              full brightness.
+            </p>
+            <div class="cathode-test">
+              <button id="cathode-run" type="button" class="secondary">Run sweep now</button
+              ><button id="cathode-stop" type="button" class="secondary">Stop</button>
+            </div>
+            <p class="hint">Or hold one digit on every tube:</p>
+            <div id="cathode-digits" class="cathode-digits"></div>
+            <p id="cathode-status" class="hint" role="status"></p>
+          </section>
+          <section class="card appearance">
+            <h2>Appearance</h2>
+            <p class="hint">How this clock is built, for the picture. Kept in this browser.</p>
+            <div class="three-col">
+              <div>
+                <label for="look-board">Board</label
+                ><select id="look-board">
+                  <option value="black">Black, black mask</option>
+                  <option value="beige">Beige, tinned copper</option>
+                </select>
+              </div>
+              <div>
+                <label for="look-legs">Legs</label
+                ><select id="look-legs">
+                  <option value="black">Black</option>
+                  <option value="white">White</option>
+                  <option value="grey">Grey</option>
+                  <option value="red">Red</option>
+                  <option value="orange">Orange</option>
+                  <option value="yellow">Yellow</option>
+                  <option value="green">Green</option>
+                  <option value="blue">Blue</option>
+                  <option value="purple">Purple</option>
+                </select>
+              </div>
+              <div>
+                <label for="look-spacers">Tube spacers</label
+                ><select id="look-spacers">
+                  <option value="pink">Pink</option>
+                  <option value="white">White</option>
+                </select>
+              </div>
+            </div>
           </section>
         </div>
         <div class="save-bar">
@@ -259,8 +364,9 @@
           ><span>laurivosandi/nixiesp12</span></a
         >
       </footer>
-    </main>
+    </aside>
     <script src="/wifi.js"></script>
+    <script src="/board.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

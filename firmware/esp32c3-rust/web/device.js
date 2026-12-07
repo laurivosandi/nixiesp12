@@ -63,6 +63,17 @@ $('device-reboot').onclick = async () => {
     $('debug-status').textContent = error.message;
   }
 };
+$('device-forget-wifi').onclick = async () => {
+  if (!confirm('Forget the saved Wi-Fi network? The clock restarts into its setup access point.'))
+    return;
+  try {
+    await request('/api/wifi/forget');
+    $('debug-status').textContent =
+      'Wi-Fi forgotten; restarting. Join the clock’s setup network to reconnect.';
+  } catch (error) {
+    $('debug-status').textContent = error.message;
+  }
+};
 $('update-cancel').onclick = async () => {
   cancelled = true;
   try {

@@ -5,6 +5,7 @@ use clock_app::{
     ota::{self, Upload},
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
+use embassy_time::Timer;
 use esp_bootloader_esp_idf::{
     ota::OtaImageState,
     ota_updater::OtaUpdater,
@@ -113,6 +114,35 @@ pub async fn route<'a>(req: &http::Request, out: &'a mut [u8]) -> (http::Respons
     }
     if let Err(rejection) = ota::check(req, token()) {
         return (http::reject(rejection, out), false);
+    }
+    if req.path == "/api/wifi/forget" {
+        // Clears only the Wi-Fi credentials, waits for the save, then restarts into setup.
+        let queued = {
+            let mut guard = crate::APP.lock().await;
+            let app = guard.as_mut().unwrap();
+            let mut settings = app.settings.clone();
+            settings.credentials = Default::default();
+            app.queue(settings)
+        };
+        if let Err(rejection) = queued {
+            return (http::reject(rejection, out), false);
+        }
+        crate::app_changed();
+        // The storage worker saves it; wait up to 10 s.
+        for _ in 0..100 {
+            Timer::after_millis(100).await;
+            let guard = crate::APP.lock().await;
+            let app = guard.as_ref().unwrap();
+            if app.save_failed {
+                break;
+            }
+            // `saved` clears pending only after a verified write.
+            if app.pending.is_none() {
+                log::info!("Wi-Fi credentials cleared remotely; restarting");
+                return (http::json(&true, out, 202), true);
+            }
+        }
+        return (http::error("could not save settings", out, 500), false);
     }
     if req.path == "/api/reboot" {
         log::info!("Remote reboot requested");

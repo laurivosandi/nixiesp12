@@ -62,6 +62,18 @@ impl log::Log for Logger {
     }
     fn flush(&self) {}
 }
+/// Visit the last `n` log lines, oldest first. Skips quietly if the log is busy, as it may
+/// be when called from a panic inside the logger.
+pub fn recent(n: usize, mut visit: impl FnMut(&str)) {
+    critical_section::with(|cs| {
+        if let Ok(buffer) = LOGS.borrow(cs).try_borrow() {
+            let skip = buffer.entries.len().saturating_sub(n);
+            for entry in buffer.entries.iter().skip(skip) {
+                visit(&entry.message);
+            }
+        }
+    });
+}
 pub fn init(logger: &'static Logger) {
     #[cfg(target_has_atomic = "ptr")]
     if log::set_logger(logger).is_ok() {
@@ -77,6 +89,18 @@ pub fn init(logger: &'static Logger) {
         }
     });
 }
+/// One boot from the device's boot history, newest first in reports.
+#[derive(Clone, Debug, Serialize)]
+pub struct Boot {
+    /// Why it started: the chip's reset reason, such as `ChipPowerOn` or `SysBrownOut`.
+    pub reason: String<16>,
+    /// It ended in a panic.
+    pub crashed: bool,
+    /// How long it ran, to within the checkpoint interval.
+    pub uptime_s: u32,
+    /// The last wall time it knew, in Unix seconds, if it had synced.
+    pub last_seen: Option<i64>,
+}
 #[derive(Serialize)]
 pub struct Report<'a> {
     pub build: &'static str,
@@ -88,6 +112,9 @@ pub struct Report<'a> {
     pub health: &'a Health,
     pub weather: &'a WeatherState,
     pub logs: Vec<Entry, 16>,
+    /// Boots since power-on and the last few, newest first. Empty on Linux.
+    pub boot_count: u32,
+    pub boots: &'a [Boot],
 }
 pub fn report(app: &App, simulation: bool) -> Report<'_> {
     let logs = critical_section::with(|cs| LOGS.borrow_ref(cs).entries.iter().cloned().collect());
@@ -101,6 +128,8 @@ pub fn report(app: &App, simulation: bool) -> Report<'_> {
         health: &app.health,
         weather: &app.weather,
         logs,
+        boot_count: app.boot_count,
+        boots: &app.boots,
     }
 }
 
@@ -123,6 +152,17 @@ mod tests {
                 .ok()
                 .unwrap();
         }
+        let boots: Vec<Boot, 8> = (0..8)
+            .map(|_| Boot {
+                // Reset reasons are plain names, at most 16 letters.
+                reason: core::iter::repeat_n('A', 16).collect(),
+                crashed: true,
+                uptime_s: u32::MAX,
+                last_seen: Some(i64::MAX),
+            })
+            .collect();
+        report.boot_count = u32::MAX;
+        report.boots = &boots;
         let mut bytes = [0; crate::http::RESPONSE_LIMIT];
         assert_eq!(crate::http::json(&report, &mut bytes, 200).status, 200);
     }

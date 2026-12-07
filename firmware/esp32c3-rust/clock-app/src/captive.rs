@@ -12,14 +12,6 @@ pub const DNS_LIMIT: usize = 512;
 pub const AP_PASSWORD: &str = "nixieclock";
 const LEASE_SECONDS: u32 = 3600;
 
-/// Setup network name, unique per device seed.
-pub fn ap_ssid(seed: u32) -> heapless::String<32> {
-    use core::fmt::Write;
-    let mut ssid = heapless::String::new();
-    let _ = write!(&mut ssid, "Nixie-{:06x}", seed & 0xffffff);
-    ssid
-}
-
 /// DHCP OFFER/ACK options: server, lease, /24 mask, and the setup address as router and DNS.
 pub fn dhcp_options(offer: bool) -> [u8; 34] {
     let [a, b, c, d] = ADDRESS;
@@ -37,6 +29,29 @@ pub fn dhcp_options(offer: bool) -> [u8; 34] {
     options
 }
 
+/// The name asked for in a DNS query, dotted, for logging; `None` if malformed or too long.
+pub fn dns_name(query: &[u8]) -> Option<heapless::String<96>> {
+    let mut name = heapless::String::new();
+    let mut at = 12;
+    loop {
+        let length = *query.get(at)? as usize;
+        if length == 0 {
+            return Some(name);
+        }
+        if length > 63 {
+            return None;
+        }
+        let label = query.get(at + 1..at + 1 + length)?;
+        if !name.is_empty() {
+            name.push('.').ok()?;
+        }
+        for &b in label {
+            name.push(if b.is_ascii_graphic() { b as char } else { '?' })
+                .ok()?;
+        }
+        at += 1 + length;
+    }
+}
 /// Resolve all IN/A names to the setup page. IPv6 and other types get NODATA,
 /// so dual-stack clients continue with A instead of waiting for an IPv6 timeout.
 /// Ignore responses, malformed names, compressed questions and nonstandard opcodes.
@@ -92,6 +107,18 @@ mod tests {
     use super::*;
     const QUERY: &[u8] = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x11connectivitycheck\x07gstatic\x03com\x00\x00\x01\x00\x01";
     #[test]
+    fn dns_names_are_read_for_the_log() {
+        extern crate std;
+        let mut q = std::vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in ["connectivitycheck", "gstatic", "com"] {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        assert_eq!(dns_name(&q).unwrap(), "connectivitycheck.gstatic.com");
+        assert_eq!(dns_name(&q[..20]), None);
+    }
+    #[test]
     fn ipv4_answer_and_ipv6_nodata() {
         let mut out = [0; DNS_LIMIT];
         let n = dns_response(QUERY, &mut out).unwrap();
@@ -137,7 +164,6 @@ mod tests {
         extern crate std;
         let [a, b, c, d] = ADDRESS;
         assert_eq!(URL, std::format!("http://{a}.{b}.{c}.{d}/"));
-        assert_eq!(ap_ssid(0x12abcdef), "Nixie-abcdef");
     }
     #[test]
     fn offers_and_acks_advertise_dns_and_gateway() {

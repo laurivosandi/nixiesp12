@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  # The Linux harness in this compose project only. The job name matches the production
+  # probe job, which the dashboard names where Anafarg requires a job.
+  - job_name: probe/monitoring/nixies
+    static_configs:
+      - targets: [clock-host:8080]
+        labels:
+          clock: harness

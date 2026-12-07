@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+mod crash;
 mod network;
 mod ota;
 mod scan;
@@ -19,7 +20,6 @@ use embassy_sync::{
     signal::Signal,
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use esp_backtrace as _;
 use esp_hal::ram;
 use esp_hal::{
     dma::DmaDescriptor,
@@ -48,6 +48,26 @@ fn app_changed() {
     weather::WORK.signal(());
 }
 static REBUILDS: AtomicU32 = AtomicU32::new(0);
+/// GDMA end-of-descriptor interrupts on the display channel. In circular mode esp-hal marks
+/// every descriptor as end of frame, so each frame of the three-descriptor ring counts three.
+static DMA_EOFS: AtomicU32 = AtomicU32::new(0);
+/// GDMA channel 0 interrupt status and clear registers; OUT_EOF is bit 4.
+const GDMA_CH0_INT_ST: *const u32 = 0x6003_f004 as *const u32;
+const GDMA_CH0_INT_ENA: *mut u32 = 0x6003_f008 as *mut u32;
+const GDMA_CH0_INT_CLR: *mut u32 = 0x6003_f00c as *mut u32;
+const OUT_EOF: u32 = 1 << 4;
+
+/// Counts frames actually sent to the shift registers, for metrics and stall detection.
+#[esp_hal::handler(priority = esp_hal::interrupt::Priority::Priority1)]
+fn display_dma_done() {
+    unsafe {
+        let status = GDMA_CH0_INT_ST.read_volatile();
+        GDMA_CH0_INT_CLR.write_volatile(status);
+        if status & OUT_EOF != 0 {
+            DMA_EOFS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 static REBUILD_US: AtomicU32 = AtomicU32::new(0);
 /// Wakeups per task, by `Task` index; the application counts its own ticks.
 #[derive(Clone, Copy)]
@@ -82,7 +102,7 @@ fn woke(task: Task) {
 /// Buffer switches the DMA did not confirm in time; expected to stay zero.
 static SLOW_SWITCHES: AtomicU32 = AtomicU32::new(0);
 static CLOCK: Mutex<CriticalSectionRawMutex, WallClock> = Mutex::new(WallClock {
-    epoch_ms: 0,
+    epoch_ms: clock_app::BUILD_TIME * 1000,
     at_ms: 0,
     last_sync_ms: 0,
     valid: false,
@@ -100,8 +120,10 @@ fn now_ms() -> u64 {
 /// BCLK GPIO20 -> SRCLK, DOUT GPIO2 -> SER, WS GPIO9 -> RCLK (a one-bit pulse per frame, so
 /// every word latches by itself). DMA replays a one-frame buffer forever; see `i2s_frame`.
 ///
-/// 52,083 Hz gives MCLK = 160 MHz / 12 and BCLK = MCLK / 5 = 8/3 MHz: 18 µs per word (WORD_US).
-const WORD_RATE: Rate = Rate::from_hz(52_083);
+/// 26,042 Hz gives BCLK = 4/3 MHz: 36 µs per word (WORD_US). At twice this rate the I2S
+/// stopped the clock's Wi-Fi transmissions from arriving (even with no pins routed): clients
+/// joined the setup network but got almost no replies. Do not raise it without retesting.
+const WORD_RATE: Rate = Rate::from_hz(26_042);
 /// 640 kHz MCLK, 128 kHz BCLK: slow enough for the CPU to sample every bit while probing.
 const PROBE_RATE: Rate = Rate::from_hz(2_500);
 /// GPIO_IN_REG: pin levels. Output pins keep their input path, so this reads what I2S drives.
@@ -220,6 +242,16 @@ fn plan_now() -> (Plan, bool) {
     }
 }
 
+/// Drive the shift-register lines (GPIO2, 9, 20) at the weakest pad strength, 5 mA: softer
+/// edges radiate less near the antenna, and it still drives the 74HC595 inputs.
+fn soften_edges() {
+    const IO_MUX: usize = 0x6000_9000;
+    for pin in [2usize, 9, 20] {
+        let reg = (IO_MUX + 4 + 4 * pin) as *mut u32;
+        // FUN_DRV, bits 10..11: 0 is about 5 mA.
+        unsafe { reg.write_volatile(reg.read_volatile() & !(3 << 10)) };
+    }
+}
 /// Interrupt executor owns the pins. Output timing is entirely I2S + DMA: the CPU only
 /// encodes a new frame into the idle buffer when the plan changes and relinks the rings.
 #[embassy_executor::task]
@@ -243,8 +275,15 @@ async fn display(mut p: ShiftPeripherals) {
         .with_ws(p.rclk)
         .with_dout(p.ser)
         .build(unsafe { &mut *addr_of_mut!(RINGS[0]) });
+    soften_edges();
     // Ring 1 mirrors ring 0's chunking over buffer 1.
     let _transfer = tx.write_dma_circular(unsafe { &*buffer(0) }).unwrap();
+    // The display runs the DMA without esp-hal's interrupt handling: count its frames here.
+    esp_hal::interrupt::bind_handler(esp_hal::peripherals::Interrupt::DMA_CH0, display_dma_done);
+    unsafe {
+        GDMA_CH0_INT_CLR.write_volatile(OUT_EOF);
+        GDMA_CH0_INT_ENA.write_volatile(GDMA_CH0_INT_ENA.read_volatile() | OUT_EOF);
+    }
     unsafe {
         let base = buffer(0) as usize;
         for i in 0..3 {
@@ -300,6 +339,8 @@ async fn display(mut p: ShiftPeripherals) {
 async fn application() {
     let mut slow_reported = 0;
     let mut published = None;
+    let mut checkpoint_s = 0;
+    let (mut dma_eofs, mut last_eofs) = (0u64, 0u32);
     loop {
         let slow = SLOW_SWITCHES.load(Ordering::Relaxed);
         if slow != slow_reported && slow.is_power_of_two() {
@@ -307,19 +348,51 @@ async fn application() {
             slow_reported = slow;
         }
         let now = now_ms();
+        let (offered, stale_ms) = {
+            let mut g = APP.lock().await;
+            let app = g.as_mut().unwrap();
+            (
+                app.browser_time_ms.take(),
+                app.settings.config.sync_stale_ms(),
+            )
+        };
+        if let Some(epoch_ms) = offered {
+            let mut c = CLOCK.lock().await;
+            let synced = c.valid && now.saturating_sub(c.last_sync_ms) < stale_ms;
+            if !synced {
+                // Counts as a sync, so the display stops showing stale time; SNTP still
+                // replaces it as soon as it succeeds.
+                c.epoch_ms = epoch_ms;
+                c.at_ms = now;
+                c.last_sync_ms = now;
+                c.valid = true;
+                log::info!("Time set from browser");
+            }
+        }
         let (epoch, synced) = {
             let c = CLOCK.lock().await;
             (
                 c.epoch_ms + now.saturating_sub(c.at_ms) as i64,
-                c.valid && now.saturating_sub(c.last_sync_ms) < 8 * 3600 * 1000,
+                c.valid && now.saturating_sub(c.last_sync_ms) < stale_ms,
             )
         };
+        // Boot history: how long this boot has run, every 10 s.
+        let uptime_s = (now / 1000) as u32;
+        if uptime_s >= checkpoint_s + 10 {
+            checkpoint_s = uptime_s;
+            crash::checkpoint(uptime_s, synced.then_some(epoch / 1000));
+        }
         {
             let mut guard = APP.lock().await;
             let app = guard.as_mut().unwrap();
             app.health.time_synced = synced;
             app.health.free_heap = esp_alloc::HEAP.free() as u32;
             app.health.frame_rebuilds = REBUILDS.load(Ordering::Relaxed) as u64;
+            // The interrupt's counter wraps after months; accumulate it into 64 bits.
+            let eofs = DMA_EOFS.load(Ordering::Relaxed);
+            dma_eofs += eofs.wrapping_sub(last_eofs) as u64;
+            last_eofs = eofs;
+            app.health.frames_sent = dma_eofs / 3;
             app.health.max_rebuild_us = REBUILD_US.load(Ordering::Relaxed);
             app.health.wakeups.clear();
             for (task, count) in TASKS.iter().zip(&WAKEUPS) {
@@ -365,6 +438,42 @@ async fn chip_temperature(sensor: esp_hal::tsens::TemperatureSensor<'static>) {
     }
 }
 
+/// Logs a heartbeat, and keeps the watchdog fed while the Wi-Fi task makes progress. If
+/// this executor hangs, or the Wi-Fi task stops waking for a minute, the watchdog resets
+/// the chip within 30 s; the next boot logs and counts the reset.
+#[embassy_executor::task]
+async fn heartbeat(mut wdt: esp_hal::timer::timg::Wdt<esp_hal::peripherals::TIMG1<'static>>) {
+    use esp_hal::timer::timg::{MwdtStage, MwdtStageAction};
+    wdt.set_timeout(MwdtStage::Stage0, esp_hal::time::Duration::from_secs(30));
+    wdt.set_stage_action(MwdtStage::Stage0, MwdtStageAction::ResetSystem);
+    wdt.enable();
+    let mut wifi_seen = WAKEUPS[Task::Wifi as usize].load(Ordering::Relaxed);
+    let mut wifi_moved = now_ms();
+    let mut next_log = 0;
+    loop {
+        let now = now_ms();
+        let wifi = WAKEUPS[Task::Wifi as usize].load(Ordering::Relaxed);
+        if wifi != wifi_seen {
+            wifi_seen = wifi;
+            wifi_moved = now;
+        }
+        let stalled = now - wifi_moved;
+        if stalled < 60_000 {
+            wdt.feed();
+        }
+        if now >= next_log {
+            next_log = now + 10_000;
+            log::info!(
+                "Alive {} s: heap free {} B, Wi-Fi task last woke {} ms ago",
+                now / 1000,
+                esp_alloc::HEAP.free(),
+                stalled
+            );
+        }
+        Timer::after_secs(2).await;
+    }
+}
+
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     // 80 MHz is plenty: display timing comes from I2S on the fixed 160 MHz PLL, and a frame
@@ -372,16 +481,31 @@ async fn main(spawner: Spawner) {
     let peripherals =
         esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::_80MHz));
     esp_alloc::heap_allocator!(#[ram(reclaimed)] size:64*1024);
-    esp_alloc::heap_allocator!(size:36*1024);
+    // About 36 KiB of heap stays free in use. HTTP request state is static (see network.rs),
+    // so the heap mostly serves the radio driver.
+    esp_alloc::heap_allocator!(size:8*1024);
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     let swi = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, swi.software_interrupt0);
     static LOGGER: clock_app::debug::Logger = clock_app::debug::Logger {
-        output: |line| esp_println::println!("{}", line),
+        // CR LF, so plain serial terminals (picocom) start each line at the left.
+        output: |line| esp_println::print!("{}\r\n", line),
         now: now_ms,
     };
     clock_app::debug::init(&LOGGER);
-    log::info!("Starting {}", env!("CARGO_PKG_NAME"));
+    {
+        let mac = esp_hal::efuse::base_mac_address();
+        log::info!(
+            "Starting {} {}, MAC {}, chip v{}.{}",
+            env!("CARGO_PKG_NAME"),
+            clock_app::BUILD_ID,
+            network::Mac(mac.as_bytes()),
+            esp_hal::efuse::chip_revision().major,
+            esp_hal::efuse::chip_revision().minor
+        );
+    }
+    crash::begin_boot();
+    crash::report();
 
     // All display timing lives on a bounded interrupt executor on this same CPU.
     static DISPLAY_EXECUTOR: StaticCell<esp_rtos::embassy::InterruptExecutor<1>> =
@@ -398,7 +522,14 @@ async fn main(spawner: Spawner) {
         srclk: peripherals.GPIO20,
         dma: peripherals.DMA_CH0,
     };
-    display_spawner.spawn(display(shift_peripherals).unwrap());
+    // `NIXIE_DISPLAY=off` at build time leaves the shift registers idle: no I2S clock on
+    // GPIO20 (also the UART's RX pin) and no fast edges near the radio, for Wi-Fi triage.
+    if option_env!("NIXIE_DISPLAY") == Some("off") {
+        log::warn!("Display output disabled at build time");
+        let _ = shift_peripherals;
+    } else {
+        display_spawner.spawn(display(shift_peripherals).unwrap());
+    }
     let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
     let (store, settings, version) = storage::open(flash);
     let mut settings = settings.unwrap_or_default();
@@ -425,6 +556,8 @@ async fn main(spawner: Spawner) {
         "Running OTA slot {}",
         app.health.firmware_slot.unwrap_or(255)
     );
+    (app.boot_count, app.boots) = crash::boots();
+    (app.resets, app.panics) = crash::counts();
     *APP.lock().await = Some(app);
     spawner.spawn(application().unwrap());
     let sensor = esp_hal::tsens::TemperatureSensor::new(
@@ -433,6 +566,7 @@ async fn main(spawner: Spawner) {
     )
     .unwrap();
     spawner.spawn(chip_temperature(sensor).unwrap());
+    spawner.spawn(heartbeat(TimerGroup::new(peripherals.TIMG1).wdt).unwrap());
     spawner.spawn(storage::worker(store).unwrap());
     network::start(spawner, peripherals.WIFI).await;
 }

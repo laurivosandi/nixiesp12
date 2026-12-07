@@ -1,0 +1,833 @@
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterDashboard
+metadata:
+  name: nixie
+spec:
+  description: Clock inventory, reachability, Wi-Fi signal distributions, task activity, display, time
+    sync, configuration, restarts and weather.
+  layout:
+    stack:
+    - heading: Clock inventory
+    - row:
+        children:
+        - chartRef: nixie-build
+    - heading: Health
+    - row:
+        children:
+        - chartRef: nixie-up
+    - row:
+        children:
+        - chartRef: nixie-boot
+        - chartRef: nixie-clock-time
+        - chartRef: nixie-last-ntp
+    - heading: Wi-Fi
+    - row:
+        children:
+        - chartRef: nixie-rssi
+        - chartRef: nixie-reconnects
+    - id: nixie-rssi-by-clock
+      repeat:
+        by: instance
+        columns: 2
+        source:
+          job: probe/monitoring/nixies
+          name: nixie_wifi_rssi_samples_dbm
+        stack:
+        - chartRef: nixie-rssi-distribution
+    - heading: Device and display
+    - row:
+        children:
+        - chartRef: nixie-temperature
+        - chartRef: nixie-heap
+        - chartRef: nixie-brightness
+    - row:
+        children:
+        - chartRef: nixie-fps
+        - chartRef: nixie-night
+        - chartRef: nixie-frame-rebuilds
+        - chartRef: nixie-rebuild-time
+    - heading: Task activity
+    - row:
+        children:
+        - chartRef: nixie-wakeups
+    - heading: Restarts and configuration
+    - row:
+        children:
+        - chartRef: nixie-resets
+        - chartRef: nixie-panics
+        - chartRef: nixie-config-save-failed
+    - row:
+        children:
+        - chartRef: nixie-config-version
+        - chartRef: nixie-ntp-syncs
+    - heading: Weather
+    - row:
+        children:
+        - chartRef: nixie-weather-fetches
+        - chartRef: nixie-weather-failures
+        - chartRef: nixie-weather-consecutive-failures
+    - row:
+        children:
+        - chartRef: nixie-weather-last-success
+        - chartRef: nixie-weather-next-fetch
+        - chartRef: nixie-weather-sample-age
+    - row:
+        children:
+        - chartRef: nixie-weather-response
+        - chartRef: nixie-weather-status
+  prometheusRef:
+    name: prometheus
+    namespace: monitoring
+  time:
+    range: 6h
+    updateInterval: 30s
+  title: Nixie clocks
+  variables:
+  - label: instance
+    title: Clock
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-boot
+spec:
+  description: Time since each clock booted.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_boot_time_seconds
+  title: Uptime
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-brightness
+spec:
+  description: Current tube brightness, including the night dimming.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  max: 100
+  metric:
+    name: nixie_display_brightness_percent
+  min: 0
+  title: Display brightness (%)
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-build
+spec:
+  columns:
+  - label: name
+    title: Clock
+  - label: hostname
+    title: Hostname
+  - label: instance
+    title: Endpoint
+  - label: build
+    title: Build
+  - label: platform
+    title: Platform
+  - label: slot
+    title: OTA slot
+  description: Clock identity, firmware build, hardware platform and active OTA slot.
+  enrich:
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+    - slot
+    sources:
+    - job: probe/monitoring/nixies
+      name: nixie_info
+    - job: probe/monitoring/nixies
+      name: nixie_firmware_slot_info
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_build_info
+  render: table
+  title: Firmware builds
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-clock-time
+spec:
+  description: Age of the clock-reported wall time relative to Prometheus query time.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_time_seconds
+  title: Clock time lag
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-config-save-failed
+spec:
+  description: 1 when the latest configuration save failed.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  max: 1
+  metric:
+    name: nixie_config_save_failed
+  min: 0
+  smooth: false
+  title: Configuration save failed
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-config-version
+spec:
+  description: Current persisted configuration version.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_config_version
+  smooth: false
+  title: Configuration version
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-fps
+spec:
+  description: Rate of displayed frames, including counter resets across firmware updates.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_display_frames_total
+  smooth: true
+  title: Display frames per second
+  unit: frames
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-frame-rebuilds
+spec:
+  description: Display frame rebuilds per second.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_display_frame_rebuilds_total
+  title: Display frame rebuilds
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-heap
+spec:
+  description: Free bytes in the firmware's heap; a steady fall would mean a leak.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_free_heap_bytes
+  min: 0
+  title: Free heap
+  unit: bytes
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-last-ntp
+spec:
+  description: Elapsed time since each observed NTP synchronization. Zero timestamps and missing observations
+    leave gaps.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_last_ntp_sync_timestamp_seconds
+  render: runtime
+  title: Time since last NTP sync
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-night
+spec:
+  description: 1 while night-mode dimming is active.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  max: 1
+  metric:
+    name: nixie_display_night
+  min: 0
+  smooth: false
+  title: Night mode
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-ntp-syncs
+spec:
+  description: Successful NTP synchronizations per second.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_ntp_sync_count_total
+  title: NTP syncs
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-panics
+spec:
+  description: Firmware panics per second; counter resets are handled by rate().
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_panics_total
+  title: Panics
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-rebuild-time
+spec:
+  description: Maximum observed display frame rebuild duration.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_display_max_rebuild_seconds
+  min: 0
+  title: Maximum frame rebuild time
+  unit: seconds
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-reconnects
+spec:
+  description: How often each clock had to rejoin Wi-Fi.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_wifi_reconnects_total
+  title: Wi-Fi reconnects
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-resets
+spec:
+  aggregate:
+    by:
+    - instance
+    - reason
+    op: sum
+  description: Restart counter by reason since power-on; shown as cumulative values.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  - reason
+  metric:
+    name: nixie_resets_total
+  title: Restarts by reason
+  view: cumulative
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-rssi
+spec:
+  bands:
+  - color: '#e5484d'
+    label: Weak
+    max: -80
+  - color: '#e8c33d'
+    label: Fair
+    max: -67
+    min: -80
+  - color: '#2fb990'
+    label: Good
+    min: -67
+  description: Current received Wi-Fi signal strength; less negative is stronger.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_wifi_rssi_dbm
+  smooth: false
+  title: Wi-Fi signal
+  unit: dBm
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-rssi-distribution
+spec:
+  aggregate:
+    by:
+    - instance
+    op: sum
+  bands:
+  - color: '#e5484d'
+    label: Weak
+    max: -80
+  - color: '#e8c33d'
+    label: Fair
+    max: -67
+    min: -80
+  - color: '#2fb990'
+    label: Good
+    min: -67
+  description: Rate of RSSI observations in each signal-strength bucket; one heatmap per clock.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_wifi_rssi_samples_dbm
+  render: heatmap
+  timeAxis: relative
+  title: Wi-Fi signal distribution
+  unit: dBm
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-temperature
+spec:
+  description: The ESP32-C3's internal sensor; it reads above room temperature.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_chip_temperature_celsius
+  title: Chip temperature (°C)
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-up
+spec:
+  description: 1 when Prometheus' last scrape of the clock succeeded.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  max: 1
+  metric:
+    name: up
+  min: 0
+  smooth: true
+  title: Responding
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-wakeups
+spec:
+  description: Wakeups per second, split by clock and firmware task.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_task_wakeups_total
+  title: Task wakeups
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-consecutive-failures
+spec:
+  description: Consecutive weather fetch failures since the most recent success.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_weather_consecutive_failures
+  min: 0
+  smooth: false
+  title: Consecutive weather failures
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-failures
+spec:
+  description: Failed outdoor-temperature fetches.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_weather_failures_total
+  title: Weather fetch failures
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-fetches
+spec:
+  description: Weather fetch attempts per second.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_weather_fetches_total
+  title: Weather fetches
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-last-success
+spec:
+  columns:
+  - label: name
+    title: Clock
+  - label: hostname
+    title: Hostname
+  - label: instance
+    title: Endpoint
+  combine:
+    of:
+    - job: probe/monitoring/nixies
+      name: nixie_time_seconds
+    - job: probe/monitoring/nixies
+      name: nixie_weather_last_success_timestamp_seconds
+    op: difference
+  description: Age in seconds relative to the clock-reported wall time; zero timestamps mean no observation
+    yet.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  render: table
+  title: Last successful weather fetch
+  unit: seconds
+  view: latest
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-next-fetch
+spec:
+  columns:
+  - label: name
+    title: Clock
+  - label: hostname
+    title: Hostname
+  - label: instance
+    title: Endpoint
+  combine:
+    of:
+    - job: probe/monitoring/nixies
+      name: nixie_weather_next_fetch_timestamp_seconds
+    - job: probe/monitoring/nixies
+      name: nixie_time_seconds
+    op: difference
+  description: Seconds until the scheduled fetch, using the clock-reported wall time.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  render: table
+  title: Next weather fetch
+  unit: seconds
+  view: latest
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-response
+spec:
+  description: Size of the most recent weather response.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_weather_response_bytes
+  min: 0
+  title: Weather response size
+  unit: bytes
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-sample-age
+spec:
+  columns:
+  - label: name
+    title: Clock
+  - label: hostname
+    title: Hostname
+  - label: instance
+    title: Endpoint
+  combine:
+    of:
+    - job: probe/monitoring/nixies
+      name: nixie_time_seconds
+    - job: probe/monitoring/nixies
+      name: nixie_weather_sample_timestamp_seconds
+    op: difference
+  description: Age in seconds relative to the clock-reported wall time; zero timestamps mean no observation
+    yet.
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  render: table
+  title: Weather sample age
+  unit: seconds
+  view: latest
+---
+apiVersion: anafarg.codemowers.io/v1alpha1
+kind: ClusterChart
+metadata:
+  name: nixie-weather-status
+spec:
+  description: Fresh and stale weather data over time; missing observations leave gaps.
+  duration:
+    values:
+    - color: '#2fb990'
+      label: Fresh
+      value: 1
+    - color: '#e5484d'
+      label: Stale
+      value: 0
+  enrich:
+    info: nixie_info
+    keys:
+    - instance
+    labels:
+    - name
+    - hostname
+  legend:
+  - name
+  - hostname
+  - instance
+  metric:
+    name: nixie_weather_fresh
+  render: duration
+  title: Weather status

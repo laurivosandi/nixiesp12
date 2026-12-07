@@ -56,7 +56,13 @@ pub fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(u32, Settings)> {
     let json = &bytes[HEADER..HEADER + n];
     let mut scratch = [0; 512];
     let settings = match serde_json_core::from_slice_escaped::<Settings>(json, &mut scratch) {
-        Ok((settings, used)) if used == n && settings.config.validate().is_ok() => settings,
+        Ok((settings, used))
+            if used == n
+                && settings.config.validate().is_ok()
+                && crate::Radio::RANGE.contains(&settings.radio.tx_power_qdbm) =>
+        {
+            settings
+        }
         // No compatibility with older layouts: an unreadable configuration resets to the
         // defaults. Wi-Fi credentials are kept, so the clock stays on its network.
         _ => {
@@ -68,6 +74,10 @@ pub fn decode(bytes: &[u8; RECORD_SIZE]) -> Option<(u32, Settings)> {
             log::warn!("Stored configuration is incompatible; using defaults");
             Settings {
                 credentials: wifi.credentials,
+                // It was running at full power; a lower cap could cut it off.
+                radio: crate::Radio::full(),
+                // Unknown whether they work: keep the setup network available until they do.
+                wifi_verified: false,
                 ..Settings::default()
             }
         }

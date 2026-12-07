@@ -3,7 +3,7 @@ version: '3.7'
 services:
   prometheus:
     network_mode: "host"
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
     command:
     - --config.file=/config/prometheus.yml
     volumes:

@@ -6,6 +6,8 @@ run:
 check:
 	cargo fmt --all -- --check
 	cargo clippy --locked --all-targets -- -D warnings
+	# web/board.js is generated from the KiCad design; fail if it is stale.
+	python3 -I tools/board.py --check
 
 # Shared code runs locally without a device or Zephyr.
 test:

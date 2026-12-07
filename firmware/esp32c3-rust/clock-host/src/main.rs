@@ -185,6 +185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let update = Arc::new(Mutex::new(ota::Native::new()));
     let mut app = App::new(settings.unwrap_or_default(), store.version);
     app.health.connected = true;
+    app.health.join = clock_app::Join::Joined;
     app.health.ip = display_core::text("127.0.0.1");
     app.health.time_synced = true;
     app.health.last_sync = wall_ms() / 1000;
@@ -287,12 +288,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = env::var("NIXIE_PORT")
         .unwrap_or_else(|_| "8080".into())
         .parse::<u16>()?;
+    // Loopback by default; a container sets 0.0.0.0 so its published port reaches it.
+    let bind = env::var("NIXIE_BIND").unwrap_or_else(|_| "127.0.0.1".into());
     let setup_ap = env::var("NIXIE_SETUP_AP").as_deref() == Ok("1");
     if setup_ap {
         let dns_port = env::var("NIXIE_DNS_PORT")
             .unwrap_or_else(|_| "5353".into())
             .parse::<u16>()?;
-        let dns = tokio::net::UdpSocket::bind(("127.0.0.1", dns_port)).await?;
+        let dns = tokio::net::UdpSocket::bind((bind.as_str(), dns_port)).await?;
         tokio::spawn(async move {
             let mut query = [0; captive::DNS_LIMIT];
             let mut response = [0; captive::DNS_LIMIT];
@@ -306,8 +309,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    log::info!("Nixie Rust: http://127.0.0.1:{port} (settings: {path})");
+    let listener = TcpListener::bind((bind.as_str(), port)).await?;
+    log::info!("Nixie Rust: http://{bind}:{port} (settings: {path})");
     let clients = Arc::new(Semaphore::new(16));
     let events = Arc::new(Semaphore::new(2));
     loop {

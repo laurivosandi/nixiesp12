@@ -1,5 +1,5 @@
 use core::fmt::Write;
-use display_core::{OUTDOOR, Reading, WeatherConfig, text};
+use display_core::{HUMIDITY, OUTDOOR, Reading, WeatherConfig, text};
 use heapless::String;
 use serde::{Deserialize, Serialize};
 
@@ -43,29 +43,34 @@ pub fn path(c: &WeatherConfig) -> String<192> {
     let mut s = String::new();
     write!(
         &mut s,
-        "/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m&timeformat=unixtime",
+        "/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,relative_humidity_2m&timeformat=unixtime",
         c.latitude, c.longitude
     )
     .unwrap();
     s
 }
+/// The outdoor temperature, and the relative humidity when the response has it.
 pub fn parse(
     body: &[u8],
     c: &WeatherConfig,
     epoch: i64,
     now_ms: u64,
-) -> Result<Reading, &'static str> {
+) -> Result<(Reading, Option<Reading>), &'static str> {
     if body.len() > BODY_LIMIT {
         return Err("weather response too large");
     }
     #[derive(Deserialize)]
     struct Units {
         temperature_2m: String<12>,
+        #[serde(default)]
+        relative_humidity_2m: String<12>,
         time: String<12>,
     }
     #[derive(Deserialize)]
     struct Current {
         temperature_2m: Option<f32>,
+        #[serde(default)]
+        relative_humidity_2m: Option<f32>,
         time: i64,
     }
     #[derive(Deserialize)]
@@ -91,16 +96,24 @@ pub fn parse(
     {
         return Err("weather sample is stale or from the future");
     }
-    let scaled = value * 100.;
-    Ok(Reading {
-        source: text(OUTDOOR),
-        value_centi: (scaled + if scaled < 0. { -0.5 } else { 0.5 }) as i32,
-        unit: text("C"),
-        sampled_at: r.current.time,
-        received_ms: now_ms,
-        max_age_ms: c.max_age_minutes as u64 * 60000,
-        valid: true,
-    })
+    let reading = |source: &str, value: f32, unit: &str| {
+        let scaled = value * 100.;
+        Reading {
+            source: text(source),
+            value_centi: (scaled + if scaled < 0. { -0.5 } else { 0.5 }) as i32,
+            unit: text(unit),
+            sampled_at: r.current.time,
+            received_ms: now_ms,
+            max_age_ms: c.max_age_minutes as u64 * 60000,
+            valid: true,
+        }
+    };
+    let humidity = r
+        .current
+        .relative_humidity_2m
+        .filter(|h| r.current_units.relative_humidity_2m == "%" && (0.0..=100.0).contains(h))
+        .map(|h| reading(HUMIDITY, h, "%"));
+    Ok((reading(OUTDOOR, value, "C"), humidity))
 }
 #[cfg(test)]
 mod tests {
@@ -114,7 +127,18 @@ mod tests {
             max_age_minutes: 60,
         };
         let body=br#"{"other":[1,2],"current":{"time":1000,"temperature_2m":-0.4},"current_units":{"time":"unixtime","temperature_2m":"\u00b0C"}}"#;
-        assert_eq!(parse(body, &c, 1000, 0).unwrap().value_centi, -40);
+        let (temperature, humidity) = parse(body, &c, 1000, 0).unwrap();
+        assert_eq!((temperature.value_centi, humidity), (-40, None));
+        let body=br#"{"current":{"time":1000,"temperature_2m":5.2,"relative_humidity_2m":87},"current_units":{"time":"unixtime","temperature_2m":"\u00b0C","relative_humidity_2m":"%"}}"#;
+        let humidity = parse(body, &c, 1000, 0).unwrap().1.unwrap();
+        assert_eq!(
+            (
+                humidity.source.as_str(),
+                humidity.value_centi,
+                humidity.unit.as_str()
+            ),
+            ("humidity", 8700, "%")
+        );
         assert!(parse(body, &c, 5000, 0).is_err());
         assert!(parse(br#"{"current":{"time":1000,"temperature_2m":null},"current_units":{"time":"unixtime","temperature_2m":"C"}}"#,&c,1000,0).is_err());
     }

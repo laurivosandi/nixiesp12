@@ -238,25 +238,31 @@ async def main():
                         "document.getElementById('connection')?.textContent==='Connected'"
                     )
                     await wait(
-                        "document.getElementById('weather-status').textContent.includes('-2.40')"
+                        "document.getElementById('weather-status').textContent.includes('-2.4 °C')"
                     )
                     assert (
                         not tile_requests and not searches
-                    ), "Maps must not load before opening the picker"
+                    ), "Nothing may be fetched from outside the clock"
+                    # Settings live in the menu; the landing page is the clock.
+                    assert await evaluate("document.getElementById('menu').hidden")
+                    await evaluate("document.getElementById('menu-button').click();true")
+                    assert await evaluate(
+                        "!document.getElementById('menu').hidden&&document.getElementById('menu-button').getAttribute('aria-expanded')==='true'"
+                    )
                     assert await evaluate(
                         "document.getElementById('timezones').options.length>500"
                     )
                     assert await evaluate(
-                        "locationPicker===null&&document.getElementById('wifi-panel').hidden===false"
+                        "document.getElementById('wifi-panel').hidden===false&&document.getElementById('location-picker').open"
                     )
                     await evaluate(
                         "document.getElementById('wifi-panel').open=true;true"
                     )
                     await wait(
-                        "document.getElementById('wifi-network').options.length===3"
+                        "document.querySelectorAll('#wifi-network .wifi-row').length===2&&document.querySelector('#wifi-network .wifi-bars')!==null"
                     )
                     await evaluate(
-                        "document.getElementById('wifi-network').value='Home Wi-Fi';document.getElementById('wifi-network').dispatchEvent(new Event('change'));document.getElementById('wifi-password').value='scan-test-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
+                        "document.querySelector('#wifi-network .wifi-row[data-ssid=\"Home Wi-Fi\"]').click();document.getElementById('wifi-password').value='scan-test-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
                     )
                     await wait(
                         "document.getElementById('wifi-message').textContent.includes('Wi-Fi saved')"
@@ -282,32 +288,43 @@ async def main():
                         "document.getElementById('location-picker').open=true;document.getElementById('location-query').value='Berlin';true"
                     )
                     await wait(
-                        "locationPicker!==null&&document.querySelector('#location-tiles img')?.complete"
+                        "locationPicker!==null&&locationPicker.outlines!==null&&locationPicker.places!==null"
                     )
                     assert await evaluate(
                         "[[59.3,24.4],[52.52,13.405],[-33.86,151.2],[0,-179.9]].every(([lat,lon])=>{const p=locationPicker.project(lat,lon),c=locationPicker.unproject(p.x,p.y);return Math.abs(c.lat-lat)<1e-7&&Math.abs(c.lon-lon)<1e-7})"
                     )
-                    assert tile_requests and not searches
+                    assert not tile_requests and not searches
+                    # Dots for the larger places are drawn and can be tapped.
+                    assert await evaluate("locationPicker.dots.length>50")
                     await evaluate(
                         "document.getElementById('location-search').click();true"
                     )
+                    # Offline: the clock's own place list, nothing sent to a geocoder.
                     await wait(
-                        "document.querySelectorAll('#location-results button').length===1"
+                        "document.querySelector('#location-results button')?.textContent==='Berlin, Germany'"
                     )
-                    assert len(searches) == 1 and parse_qs(urlparse(searches[0]).query)[
-                        "name"
-                    ] == ["Berlin"]
+                    assert not searches
                     await evaluate(
                         "document.querySelector('#location-results button').click();true"
                     )
                     assert await evaluate(
-                        "Number(document.getElementById('latitude').value)===52.52&&Number(document.getElementById('longitude').value)===13.405&&document.getElementById('timezone').value==='Europe/Berlin'"
+                        "Number(document.getElementById('latitude').value)===52.52&&Number(document.getElementById('longitude').value)===13.41&&document.getElementById('timezone').value==='Europe/Berlin'"
+                    )
+                    # Accents and case are ignored.
+                    await evaluate(
+                        "document.getElementById('location-query').value='parnu';document.getElementById('location-search').click();true"
+                    )
+                    await wait(
+                        "document.querySelector('#location-results button')?.textContent==='Pärnu, Estonia'"
+                    )
+                    await evaluate(
+                        "document.getElementById('location-results').replaceChildren();document.getElementById('location-query').value='Berlin';true"
                     )
                     await evaluate(
                         "document.getElementById('location-map').scrollIntoView({block:'center'});true"
                     )
                     position = await evaluate(
-                        "(()=>{const r=document.getElementById('location-map').getBoundingClientRect();return {x:r.left+r.width*.7,y:r.top+r.height*.5}})()"
+                        "(()=>{const r=document.getElementById('location-map').getBoundingClientRect();return {x:r.left+r.width*.55,y:r.top+r.height*.5}})()"
                     )
                     await call(
                         "Input.dispatchMouseEvent",
@@ -328,7 +345,7 @@ async def main():
                         },
                     )
                     assert await evaluate(
-                        "Number(document.getElementById('longitude').value)>13.405"
+                        "Number(document.getElementById('longitude').value)>13.41"
                     )
                     await evaluate(
                         "window.mapTestLongitude=Number(document.getElementById('longitude').value);true"
@@ -340,14 +357,15 @@ async def main():
                         "document.getElementById('save-message').textContent==='Saved'"
                     )
                     await wait(
-                        "document.getElementById('mode-label').textContent==='outdoor'"
+                        "document.getElementById('clock').getAttribute('aria-label').startsWith('outdoor')"
                     )
                     assert await evaluate(
                         "Math.abs(state.config.weather.longitude-window.mapTestLongitude)<.0001&&state.config.timezone==='Europe/Berlin'&&state.config.dst==='on'&&state.config.timezone_from_location"
                     )
-                    assert len(timezone_requests) == 1
+                    # The nearest listed place gave the timezone; no lookup was needed.
+                    assert not timezone_requests
                     assert await evaluate(
-                        "state.config.rotations.map(r=>`${r.source}:${r.seconds}:${r.enabled}`).join(',')==='time:10:false,date:3:false,outdoor:5:true'"
+                        "state.config.rotations.map(r=>`${r.source}:${r.seconds}:${r.enabled}`).join(',')==='time:10:false,date:3:false,outdoor:5:true,humidity:5:false'"
                     )
                     assert await evaluate(
                         "document.querySelector('.rotation-row output').textContent==='Never'"
@@ -369,9 +387,9 @@ async def main():
                         "document.getElementById('location-search').click();true"
                     )
                     await wait(
-                        "document.querySelectorAll('#location-results button').length===1"
+                        "document.querySelector('#location-results button')?.textContent==='Berlin, Germany'"
                     )
-                    assert len(searches) == 1
+                    assert not searches
                     await evaluate(
                         "document.getElementById('location-results').replaceChildren();window.scrollTo(0,0);true"
                     )
@@ -419,14 +437,15 @@ async def main():
                     await wait(
                         "document.getElementById('timezone-status').textContent.includes('unavailable')"
                     )
+                    # The map loads with the settings; here its script fails.
                     await evaluate(
-                        "document.getElementById('location-picker').open=true;true"
+                        "document.getElementById('menu-button').click();true"
                     )
                     await wait(
                         "document.getElementById('location-status').textContent.includes('Map unavailable')"
                     )
                     await evaluate(
-                        "document.getElementById('wifi-panel').open=true;document.getElementById('wifi-manual').open=true;document.getElementById('wifi-network').required=false;document.getElementById('wifi-ssid').value='Browser Test WiFi';document.getElementById('wifi-password').value='browser-test-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
+                        "document.getElementById('wifi-panel').open=true;document.getElementById('wifi-manual').open=true;document.getElementById('wifi-ssid').value='Browser Test WiFi';document.getElementById('wifi-password').value='browser-test-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
                     )
                     await wait(
                         "document.getElementById('wifi-message').textContent.includes('Wi-Fi saved')"
@@ -495,13 +514,13 @@ async def main():
                     )
                     await call("Page.navigate", {"url": f"http://127.0.0.1:{port}"})
                     await wait(
-                        "document.getElementById('wifi-panel')?.open&&typeof window.nixieWifiState==='function'"
+                        "!document.getElementById('menu').hidden&&document.getElementById('wifi-panel').offsetHeight>0&&typeof window.nixieWifiState==='function'"
                     )
                     version = await evaluate(
                         "fetch('/api/state').then(r=>r.json()).then(s=>s.version)"
                     )
                     await evaluate(
-                        "document.getElementById('wifi-manual').open=true;document.getElementById('wifi-network').required=false;document.getElementById('wifi-ssid').value='Independent WiFi';document.getElementById('wifi-password').value='independent-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
+                        "document.getElementById('wifi-manual').open=true;document.getElementById('wifi-ssid').value='Independent WiFi';document.getElementById('wifi-password').value='independent-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
                     )
                     await wait(
                         "document.getElementById('wifi-message').textContent.includes('Connecting')"
@@ -510,8 +529,50 @@ async def main():
                         f"fetch('/api/state').then(r=>r.json()).then(s=>s.version>{version})"
                     )
                     assert not errors, errors
+                    # The setup network's page: Wi-Fi only, in four files.
+                    await call("Fetch.disable")
+                    requests.clear()
+                    await call(
+                        "Page.navigate", {"url": f"http://127.0.0.1:{port}/setup.html"}
+                    )
+                    await wait(
+                        "document.querySelectorAll('#wifi-network .wifi-row').length>0&&typeof window.nixieWifiState==='function'"
+                    )
+                    await wait(
+                        "document.getElementById('wifi-password').autocomplete==='current-password'"
+                    )
+                    files = [
+                        url
+                        for url in requests
+                        if url.startswith(f"http://127.0.0.1:{port}/")
+                        and "/api/" not in url
+                    ]
+                    assert sorted(files) == sorted(
+                        f"http://127.0.0.1:{port}{path}"
+                        for path in ("/setup.html", "/style.css", "/wifi.js", "/setup.js")
+                    ), files
+                    # Connect swaps the form for the steps of joining; the button brings it back.
+                    await evaluate(
+                        "document.getElementById('wifi-manual').open=true;document.getElementById('wifi-ssid').value='Setup WiFi';document.getElementById('wifi-password').value='setup-password';document.querySelector('#wifi-settings button[type=submit]').click();true"
+                    )
+                    await wait(
+                        "!document.getElementById('progress').hidden&&document.getElementById('wifi-settings').hidden&&document.getElementById('progress-ssid').textContent==='Setup WiFi'&&document.querySelector('#progress li.done')!==null"
+                    )
+                    await evaluate("document.getElementById('progress-back').click();true")
+                    await wait(
+                        "document.getElementById('progress').hidden&&!document.getElementById('wifi-settings').hidden"
+                    )
+                    # It stays dismissed while the live state keeps arriving.
+                    await asyncio.sleep(2.5)
+                    assert await evaluate(
+                        "document.getElementById('progress').hidden"
+                    ), "Setup page: progress reappeared after going back"
+                    assert await evaluate(
+                        "document.documentElement.scrollWidth<=innerWidth"
+                    ), "Setup page: horizontal overflow"
+                    assert not errors, errors
                     print(
-                        "Chrome: debounced autosave, visual brightness, IANA/DST controls, map timezone detection, fixed rotations, SSE; desktop/mobile layouts, device diagnostics SSE and browser firmware upload, and Wi-Fi with failed map/timezone initialization passed. External map/search requests were mocked."
+                        "Chrome: debounced autosave, visual brightness, IANA/DST controls, map timezone detection, fixed rotations, SSE; desktop/mobile layouts, device diagnostics SSE and browser firmware upload, Wi-Fi with failed map/timezone initialization, and the one-file setup page passed. External map/search requests were mocked."
                     )
             finally:
                 chrome.terminate()

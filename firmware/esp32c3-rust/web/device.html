@@ -58,12 +58,16 @@
           ><a href="/metrics" target="_blank" rel="noopener">Metrics ↗</a>
         </div>
         <p class="hint">
-          Application logs match serial output. The last 16 lines are held in memory; boot ROM
-          messages and panic backtraces require serial.
+          Application logs match serial output. The last 16 lines are held in memory. After a crash,
+          the next boot logs the panic and its backtrace. Restart and Forget Wi-Fi need the update
+          token; Forget Wi-Fi restarts into the setup access point.
         </p>
         <pre id="debug-health"></pre>
         <pre id="debug-logs" aria-label="Application logs"></pre>
-        <button id="device-reboot" type="button" class="secondary">Restart device</button>
+        <div class="device-actions">
+          <button id="device-reboot" type="button" class="secondary">Restart device</button
+          ><button id="device-forget-wifi" type="button" class="secondary">Forget Wi-Fi</button>
+        </div>
         <p id="debug-status" role="status"></p>
       </section>
     </main>

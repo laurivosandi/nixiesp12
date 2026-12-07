@@ -79,12 +79,121 @@ header {
   width: 100%;
   display: block;
 }
-.preview-bottom {
-  display: flex;
-  justify-content: space-between;
-  padding: 3px 13px 17px;
-  font-size: 10px;
-  letter-spacing: 0.3px;
+/* Finishes, chosen under Appearance. Black board with black mask is the default. */
+#clock {
+  --pcb-top: #1d1e1c;
+  --pcb-bottom: #0c0d0c;
+  --pcb-side: #070807;
+  --pcb-edge: #2e302d;
+  --pad: #b9bbb5;
+  --trace: #232522;
+  --back-trace: #000;
+  --back-opacity: 0;
+  --sheen: #ffffff;
+  --sheen-opacity: 0.07;
+  --silk: #8d8f88;
+  --leg: #141513;
+  --leg-edge: #2c2e2a;
+  --spacer: #c98ba8;
+  --spacer-edge: #8d5f74;
+}
+#clock[data-board='beige'] {
+  --pcb-top: #d8c79c;
+  --pcb-bottom: #c2ad7f;
+  --pcb-side: #a8945f;
+  --pcb-edge: #9c8a60;
+  --pad: #d3d5d0;
+  --trace: #c4c6c1;
+  --back-trace: #8a7448;
+  --back-opacity: 0.22;
+  --sheen: #ffffff;
+  --sheen-opacity: 0.55;
+  --silk: #3e3a30;
+}
+#clock[data-legs='white'] {
+  --leg: #e6e4dc;
+  --leg-edge: #b9b7ae;
+}
+#clock[data-legs='grey'] {
+  --leg: #8a8c88;
+  --leg-edge: #62645f;
+}
+#clock[data-legs='red'] {
+  --leg: #b3262a;
+  --leg-edge: #7d1a1d;
+}
+#clock[data-legs='orange'] {
+  --leg: #e0701f;
+  --leg-edge: #a14f15;
+}
+#clock[data-legs='yellow'] {
+  --leg: #e8c22c;
+  --leg-edge: #a9891c;
+}
+#clock[data-legs='green'] {
+  --leg: #2f8a46;
+  --leg-edge: #1f5f30;
+}
+#clock[data-legs='blue'] {
+  --leg: #2a5fb3;
+  --leg-edge: #1c427d;
+}
+#clock[data-legs='purple'] {
+  --leg: #6e3fa3;
+  --leg-edge: #4c2b72;
+}
+#clock[data-spacers='white'] {
+  --spacer: #e4e0d6;
+  --spacer-edge: #a19d93;
+}
+#clock .pcb-top {
+  stop-color: var(--pcb-top);
+}
+#clock .pcb-bottom {
+  stop-color: var(--pcb-bottom);
+}
+#clock .pcb-face {
+  fill: var(--pcb-bottom);
+  stroke: var(--pcb-edge);
+}
+#clock rect.pcb-face {
+  fill: url(#pcb);
+}
+#clock .pcb-side {
+  fill: var(--pcb-side);
+  stroke: var(--pcb-edge);
+}
+#clock .pad {
+  fill: var(--pad);
+}
+#clock .trace {
+  stroke: var(--trace);
+}
+/* A thin highlight along each track: gloss on mask, shine on bare tinned copper. */
+#clock .trace-sheen {
+  stroke: var(--sheen);
+  stroke-opacity: var(--sheen-opacity);
+  stroke-width: 0.8;
+}
+/* Copper on the far side shows faintly through a bare beige board only. */
+#clock .trace-back {
+  stroke: var(--back-trace);
+  stroke-opacity: var(--back-opacity);
+}
+#clock .silk {
+  fill: var(--silk);
+}
+#clock .leg {
+  fill: var(--leg);
+  stroke: var(--leg-edge);
+}
+#clock .spacer {
+  fill: var(--spacer);
+  stroke: var(--spacer-edge);
+  stroke-width: 0.8;
+}
+#clock .light {
+  mix-blend-mode: screen;
 }
 .settings-grid {
   display: grid;
@@ -212,11 +321,8 @@ button:disabled {
 .connection-settings {
   border-top: 1px solid var(--line);
 }
-.connection-settings > summary {
-  cursor: pointer;
-  padding: 17px 0;
-  font-size: 11px;
-  color: var(--muted);
+.connection-settings {
+  padding: 18px 0;
 }
 .check input {
   margin: 0;
@@ -276,10 +382,6 @@ footer {
   }
   .preview {
     padding: 10px 0 0;
-  }
-  .preview-bottom {
-    padding: 7px 13px 13px;
-    font-size: 9px;
   }
   .header-links {
     gap: 16px;
@@ -348,7 +450,7 @@ footer {
   white-space: normal;
 }
 .location-map {
-  height: 240px;
+  height: 320px;
   position: relative;
   overflow: hidden;
   border: 1px solid #c9cdbf;
@@ -361,38 +463,11 @@ footer {
 .location-map:focus-visible {
   outline: 2px solid #be8461;
 }
-.location-map.dragging {
-  cursor: grabbing;
-}
-.location-tiles {
+.location-map canvas {
   position: absolute;
   inset: 0;
-  pointer-events: none;
-}
-.location-tiles img {
-  position: absolute;
-  max-width: none;
-  user-select: none;
-}
-.location-marker {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  border: 2px solid white;
-  background: #bb4b26;
-  box-shadow: 0 1px 5px #0008;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-.location-marker:after {
-  content: '';
-  position: absolute;
-  inset: 4px;
-  border: 1px solid white;
-  border-radius: 50%;
+  width: 100%;
+  height: 100%;
 }
 .location-zoom {
   position: absolute;
@@ -410,20 +485,6 @@ footer {
   color: #272823;
   border: 1px solid #c9cdbf;
 }
-.location-attribution {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  padding: 3px 5px;
-  background: #fffe;
-  color: #333;
-  font-size: 9px;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.location-map a:hover {
-  color: #a94e2c;
-}
 .location-picker .hint {
   line-height: 1.5;
 }
@@ -440,4 +501,357 @@ footer {
 }
 .save-bar p {
   font-size: 11px;
+}
+
+/* Wi-Fi networks: one row per network with a four-bar signal meter. */
+.wifi-list-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.wifi-list {
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.wifi-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+}
+.wifi-row.selected {
+  border-color: currentColor;
+  font-weight: 600;
+}
+.wifi-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wifi-lock {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.wifi-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+.wifi-bars i {
+  width: 4px;
+  background: currentColor;
+  opacity: 0.2;
+}
+.wifi-bars i:nth-child(1) {
+  height: 25%;
+}
+.wifi-bars i:nth-child(2) {
+  height: 50%;
+}
+.wifi-bars i:nth-child(3) {
+  height: 75%;
+}
+.wifi-bars i:nth-child(4) {
+  height: 100%;
+}
+.wifi-bars i.on {
+  opacity: 1;
+}
+
+/* Landing page: the clock fills the screen; settings open from the menu button. */
+body.landing header {
+  max-width: none;
+}
+body.landing main {
+  max-width: none;
+  padding: 0 2vw;
+}
+body.landing .preview {
+  height: 80vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+body.landing .preview svg {
+  width: 100%;
+  height: 100%;
+}
+.menu-button {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+  background: transparent;
+  border-radius: 6px;
+}
+.menu-button span {
+  display: block;
+  height: 2px;
+  background: var(--ink);
+  border-radius: 1px;
+}
+.menu-button:hover {
+  background: var(--line);
+}
+.menu {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  width: max(66.6vw, min(480px, 100vw));
+  font-size: 15px;
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 0 28px;
+  box-shadow: -12px 0 40px rgb(0 0 0 / 45%);
+}
+.menu:focus {
+  outline: none;
+}
+.menu-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 64px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.menu-head h2 {
+  margin: 0;
+  flex: 1;
+  font-size: 15px;
+}
+.menu-head a {
+  font-size: 12px;
+  color: var(--muted);
+}
+.menu .settings-grid {
+  grid-template-columns: repeat(2, 1fr);
+}
+/* Readable sizes in the settings. */
+.menu {
+  font-size: 16px;
+}
+.menu label,
+.menu .check,
+.menu .range-label output,
+.menu .hint,
+.menu .card p,
+.menu .save-bar p,
+.menu .wifi-row,
+.menu .location-results button,
+.menu #wifi-panel > summary,
+.menu details summary {
+  font-size: 15px;
+}
+.menu .advanced summary,
+.menu #weather-status,
+.menu #wifi-message,
+.menu #wifi-join,
+.menu .wifi-lock,
+.menu footer,
+.menu-head a {
+  font-size: 15px;
+}
+.menu .hint {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.menu h2,
+.menu .location-picker > summary {
+  font-size: 18px;
+  font-weight: 600;
+}
+.menu select,
+.menu input:not([type='range']):not([type='checkbox']),
+.menu button {
+  font-size: 16px;
+}
+.menu .location-picker {
+  margin: 18px 0 6px;
+}
+.menu .location-picker > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.coords {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+.menu .coords label {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.menu .coords input {
+  width: 7.5em;
+  min-height: 0;
+  padding: 4px 6px;
+  font-size: 15px;
+  background: transparent;
+  border-color: transparent;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+.coords input::-webkit-inner-spin-button,
+.coords input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+}
+.menu .location-map {
+  height: min(50vh, 460px);
+}
+.menu .location-search {
+  max-width: 520px;
+}
+@media (max-width: 700px) {
+  body.landing .preview {
+    height: 80vh;
+  }
+  .menu {
+    padding: 0 18px;
+  }
+  .menu .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+#clock .sweep {
+  stroke: #ff7427;
+  stroke-opacity: 0.55;
+  stroke-width: 1.6;
+}
+.cathode-test {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.cathode-digits {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+}
+.cathode-digits button {
+  padding: 8px 0;
+}
+.cathode-digits button.on {
+  outline: 2px solid currentColor;
+}
+.three-col {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.menu .appearance {
+  grid-column: 1 / -1;
+}
+@media (max-width: 700px) {
+  .three-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Setup page (setup.html, served on the setup network): phone-sized text and full-width
+   controls; the Wi-Fi list uses the rules above. */
+body.setup {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 20px;
+  font-size: 15px;
+}
+body.setup h1 {
+  font-size: 20px;
+}
+body.setup label {
+  display: block;
+  margin: 14px 0 4px;
+}
+body.setup input:not([type='range']):not([type='checkbox']),
+body.setup button {
+  font-size: 15px;
+  padding: 10px;
+}
+body.setup .hint {
+  font-size: 13px;
+}
+body.setup summary {
+  margin-top: 12px;
+}
+body.setup form > button,
+#progress-back {
+  width: 100%;
+  margin-top: 16px;
+}
+/* Progress after Connect: one line per step, the current one with a spinner. */
+#progress ol {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0;
+}
+#progress li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  color: #9a9b93;
+}
+#progress li::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+}
+#progress li.done {
+  color: var(--ink);
+}
+#progress li.done::before {
+  background: #3f7d4a;
+  border-color: #3f7d4a;
+}
+#progress li.active {
+  color: var(--ink);
+  font-weight: 600;
+}
+#progress li.active::before {
+  border-color: #d0d1c9;
+  border-top-color: #a94e2c;
+  animation: spin 0.8s linear infinite;
+}
+#progress li.failed::before {
+  border-color: #b3261e;
+  background: #b3261e;
+  animation: none;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#progress-detail.problem {
+  color: #b3261e;
 }

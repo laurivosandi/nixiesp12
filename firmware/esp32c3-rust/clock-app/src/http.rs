@@ -9,6 +9,24 @@ use serde::Serialize;
 pub const HEADER_LIMIT: usize = 2048;
 pub const BODY_LIMIT: usize = 3072;
 pub const RESPONSE_LIMIT: usize = 6144;
+/// Formats into a byte buffer; anything past its end is dropped and `full` is set.
+pub struct SliceWriter<'a> {
+    pub out: &'a mut [u8],
+    pub len: usize,
+    pub full: bool,
+}
+impl core::fmt::Write for SliceWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        let Some(dest) = self.out.get_mut(self.len..end) else {
+            self.full = true;
+            return Err(core::fmt::Error);
+        };
+        dest.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
 #[derive(Debug)]
 pub struct Request {
     pub method: String<8>,
@@ -128,7 +146,15 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
     }))
 }
 pub async fn read_request<T: Read>(io: &mut T) -> Result<Request, &'static str> {
-    let mut bytes = [0u8; HEADER_LIMIT + BODY_LIMIT];
+    read_request_into(io, &mut [0u8; REQUEST_LIMIT]).await
+}
+/// Headers plus body: the buffer `read_request_into` needs.
+pub const REQUEST_LIMIT: usize = HEADER_LIMIT + BODY_LIMIT;
+/// `read_request` with a caller-owned buffer, so servers can pool it.
+pub async fn read_request_into<T: Read>(
+    io: &mut T,
+    bytes: &mut [u8; REQUEST_LIMIT],
+) -> Result<Request, &'static str> {
     let mut n = 0;
     loop {
         if let Some(request) = parse(&bytes[..n])? {
@@ -160,6 +186,11 @@ pub struct Response<'a> {
     pub body: &'a [u8],
     pub events: bool,
     pub location: Option<&'static str>,
+    /// The body is gzip-compressed (`Content-Encoding: gzip`).
+    pub gzip: bool,
+    /// The browser may keep it: the page requests it under the build ID, so an update
+    /// changes the URL.
+    pub cache: bool,
 }
 pub fn json<'a, T: Serialize>(value: &T, out: &'a mut [u8], status: u16) -> Response<'a> {
     match serde_json_core::to_slice(value, out) {
@@ -169,6 +200,8 @@ pub fn json<'a, T: Serialize>(value: &T, out: &'a mut [u8], status: u16) -> Resp
             body: &out[..n],
             events: false,
             location: None,
+            gzip: false,
+            cache: false,
         },
         Err(_) => Response {
             status: 500,
@@ -176,6 +209,8 @@ pub fn json<'a, T: Serialize>(value: &T, out: &'a mut [u8], status: u16) -> Resp
             body: b"{\"error\":\"response too large\"}",
             events: false,
             location: None,
+            gzip: false,
+            cache: false,
         },
     }
 }
@@ -202,25 +237,72 @@ fn body<T: for<'d> serde::Deserialize<'d>>(req: &Request) -> Result<T, &'static 
 const HTML: &str = "text/html; charset=utf-8";
 const SCRIPT: &str = "application/javascript; charset=utf-8";
 /// Static UI files and generated tables, served verbatim.
+/// Static assets, all gzip-compressed at build time.
 const ASSETS: &[(&str, &[u8], &str)] = &[
-    ("/", include_bytes!("../../web/index.html"), HTML),
-    ("/device", include_bytes!("../../web/device.html"), HTML),
-    ("/app.js", include_bytes!("../../web/app.js"), SCRIPT),
-    ("/device.js", include_bytes!("../../web/device.js"), SCRIPT),
     (
-        "/location.js",
-        include_bytes!("../../web/location.js"),
+        "/",
+        include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz")),
+        HTML,
+    ),
+    (
+        "/device",
+        include_bytes!(concat!(env!("OUT_DIR"), "/device.html.gz")),
+        HTML,
+    ),
+    // Served for "/" on the setup network: Wi-Fi only.
+    (
+        "/setup.html",
+        include_bytes!(concat!(env!("OUT_DIR"), "/setup.html.gz")),
+        HTML,
+    ),
+    (
+        "/setup.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/setup.js.gz")),
         SCRIPT,
     ),
-    ("/wifi.js", include_bytes!("../../web/wifi.js"), SCRIPT),
+    (
+        "/app.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/app.js.gz")),
+        SCRIPT,
+    ),
+    (
+        "/device.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/device.js.gz")),
+        SCRIPT,
+    ),
+    (
+        "/cities.txt",
+        include_bytes!(concat!(env!("OUT_DIR"), "/cities.txt.gz")),
+        "text/plain; charset=utf-8",
+    ),
+    (
+        "/countries.txt",
+        include_bytes!(concat!(env!("OUT_DIR"), "/countries.txt.gz")),
+        "text/plain; charset=utf-8",
+    ),
+    (
+        "/board.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/board.js.gz")),
+        SCRIPT,
+    ),
+    (
+        "/location.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/location.js.gz")),
+        SCRIPT,
+    ),
+    (
+        "/wifi.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/wifi.js.gz")),
+        SCRIPT,
+    ),
     (
         "/style.css",
-        include_bytes!("../../web/style.css"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/style.css.gz")),
         "text/css; charset=utf-8",
     ),
     (
         "/api/timezones",
-        display_core::timezone::NAMES_JSON,
+        display_core::timezone::NAMES_JSON_GZ,
         "application/json",
     ),
 ];
@@ -244,17 +326,25 @@ pub fn route<'a>(
     out: &'a mut [u8],
 ) -> Response<'a> {
     if req.method == "GET" {
-        if let Some(&(_, body, content_type)) = ASSETS.iter().find(|(path, ..)| *path == req.path) {
+        if let Some(&(path, body, content_type)) =
+            ASSETS.iter().find(|(path, ..)| *path == req.path)
+        {
             return Response {
                 status: 200,
                 content_type,
                 body,
                 events: false,
                 location: None,
+                gzip: true,
+                cache: path == "/cities.txt" || path == "/countries.txt",
             };
         }
         return match req.path.as_str() {
-            "/api/wifi/scan" if simulation => json(&crate::wifi::Scan::simulated(), out, 200),
+            "/api/wifi/scan" if simulation => {
+                app.wifi_scan = Some(crate::wifi::Scan::simulated().streamed());
+                app.event_id += 1;
+                json(&crate::wifi::Scan::simulated(), out, 200)
+            }
             "/api/debug" => json(&crate::debug::report(app, simulation), out, 200),
             "/api/state" => json(&app.snapshot(simulation), out, 200),
             "/api/config" => json(&app.settings.config, out, 200),
@@ -264,33 +354,39 @@ pub fn route<'a>(
                 body: &[],
                 events: true,
                 location: None,
+                gzip: false,
+                cache: false,
             },
+            "/metrics" if !app.radio().metrics => {
+                error("metrics are turned off in the settings", out, 404)
+            }
             "/metrics" => {
-                let mut s = String::new();
-                app.metrics(&mut s, simulation);
-                let n = s.len();
-                let Some(body) = out.get_mut(..n) else {
-                    return error("response too large", out, 500);
+                // Straight into the response buffer: no second copy on the stack.
+                let mut w = SliceWriter {
+                    out: &mut *out,
+                    len: 0,
+                    full: false,
                 };
-                body.copy_from_slice(s.as_bytes());
+                app.metrics(&mut w, simulation);
+                let (n, full) = (w.len, w.full);
+                if full {
+                    return error("response too large", out, 500);
+                }
                 Response {
                     status: 200,
                     content_type: "text/plain; version=0.0.4; charset=utf-8",
                     body: &out[..n],
                     events: false,
                     location: None,
+                    gzip: false,
+                    cache: false,
                 }
             }
             _ => error("not found", out, 404),
         };
     }
     if req.method == "POST" && req.path == "/setup/wifi" && req.form {
-        let result = wifi_form(&req.body).and_then(|credentials| {
-            credentials.validate()?;
-            let mut settings = app.settings.clone();
-            settings.credentials = credentials;
-            app.queue(settings)
-        });
+        let result = wifi_form(&req.body).and_then(|credentials| app.set_credentials(credentials));
         return match result {
             Ok(_) => Response {
                 status: 202,
@@ -298,6 +394,8 @@ pub fn route<'a>(
                 body: WIFI_SAVED,
                 events: false,
                 location: None,
+                gzip: false,
+                cache: false,
             },
             Err(rejection) => reject(rejection, out),
         };
@@ -315,10 +413,60 @@ pub fn route<'a>(
         }
         "/api/wifi" => {
             let credentials = body::<Credentials>(req)?;
-            credentials.validate()?;
-            let mut s = app.settings.clone();
-            s.credentials = credentials;
-            app.queue(s).map(Some)
+            app.set_credentials(credentials).map(Some)
+        }
+        "/api/wifi/power" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Power {
+                tx_power_qdbm: Option<u8>,
+                power_save: Option<bool>,
+                metrics: Option<bool>,
+            }
+            let change = body::<Power>(req)?;
+            // Fields left out keep their current value, including one already on trial.
+            let mut radio = app.radio();
+            radio.tx_power_qdbm = change.tx_power_qdbm.unwrap_or(radio.tx_power_qdbm);
+            radio.power_save = change.power_save.unwrap_or(radio.power_save);
+            radio.metrics = change.metrics.unwrap_or(radio.metrics);
+            app.try_radio(radio, app.now_ms)?;
+            Ok(None)
+        }
+        "/api/display/test" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Test {
+                run: bool,
+                #[serde(default)]
+                hold: Option<u8>,
+            }
+            let test = body::<Test>(req)?;
+            app.cathode_test(test.run, test.hold)?;
+            Ok(None)
+        }
+        "/api/wifi/power/probe" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Probe {
+                probe: u32,
+            }
+            app.answer_probe(body::<Probe>(req)?.probe)
+        }
+        "/api/time" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct BrowserTime {
+                epoch_ms: i64,
+            }
+            let time = body::<BrowserTime>(req)?;
+            if !display_core::VALID_EPOCH_SECONDS.contains(&(time.epoch_ms / 1000)) {
+                return Err("time must be in 2000..2100".into());
+            }
+            if app.health.time_synced {
+                return Err(Rejection::new(409, "clock is already synchronized"));
+            }
+            app.browser_time_ms = Some(time.epoch_ms);
+            Ok(None)
         }
         "/api/simulation" if simulation => {
             let sim = body::<Simulation>(req)?;
@@ -417,6 +565,7 @@ pub fn route_ap<'a>(
         response.status = 302;
         response.location = Some(crate::captive::URL);
         response.content_type = HTML;
+        response.gzip = false;
         response.body = if req.method == "HEAD" {
             b""
         } else {
@@ -440,7 +589,15 @@ pub fn headers(response: &Response<'_>) -> String<512> {
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
-    write!(&mut s,"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n",response.status,reason,response.content_type).unwrap();
+    let cache = if response.cache {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    write!(&mut s,"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: {}\r\n",response.status,reason,response.content_type,cache).unwrap();
+    if response.gzip {
+        s.push_str("Content-Encoding: gzip\r\n").unwrap();
+    }
     if let Some(location) = response.location {
         write!(&mut s, "Location: {location}\r\n").unwrap();
     }
@@ -530,6 +687,33 @@ fn sse<T: Serialize>(prefix: &str, value: &T, out: &mut [u8]) -> Option<usize> {
 mod tests {
     use super::*;
     #[test]
+    fn city_table_is_well_formed_and_uses_built_in_zones() {
+        extern crate std;
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/cities.txt"))
+                .unwrap();
+        let sections: std::vec::Vec<&str> =
+            text.trim_end_matches('\n').split("\n\u{c}\n").collect();
+        assert_eq!(sections.len(), 7);
+        let zones: std::vec::Vec<&str> = sections[2].lines().collect();
+        for zone in &zones {
+            assert!(display_core::timezone::is_iana(zone), "unknown zone {zone}");
+        }
+        let places: usize = sections[1]
+            .lines()
+            .map(|line| {
+                let f: std::vec::Vec<&str> = line.split('\t').collect();
+                assert!(f[3].parse::<usize>().unwrap() < zones.len());
+                f[2].parse::<usize>().unwrap()
+            })
+            .sum();
+        assert_eq!(sections[3].lines().count(), places);
+        assert_eq!(sections[4].lines().count(), places);
+        assert_eq!(sections[5].split('\n').count(), places);
+        assert_eq!(sections[6].len(), places);
+        assert!(sections[3].lines().any(|name| name == "Keila"));
+    }
+    #[test]
     fn rejects_ambiguous_and_oversized_requests() {
         assert!(parse(b"PUT /api/config HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx").is_err());
         assert!(parse(b"GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
@@ -538,6 +722,32 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+    #[test]
+    fn browser_time_is_taken_only_while_unsynced() {
+        let mut app = App::new(crate::Settings::default(), 0);
+        let mut out = [0; RESPONSE_LIMIT];
+        let put = |body: &str| {
+            let mut raw = String::<256>::new();
+            write!(
+                &mut raw,
+                "PUT /api/time HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            parse(raw.as_bytes()).unwrap().unwrap()
+        };
+        let req = put(r#"{"epoch_ms":1796371536000}"#);
+        assert_eq!(route_ap(&mut app, &req, false, &mut out).status, 200);
+        assert_eq!(app.browser_time_ms, Some(1796371536000));
+        app.browser_time_ms = None;
+        assert_eq!(
+            route(&mut app, &put(r#"{"epoch_ms":5}"#), false, &mut out).status,
+            400
+        );
+        app.health.time_synced = true;
+        assert_eq!(route(&mut app, &req, false, &mut out).status, 409);
+        assert_eq!(app.browser_time_ms, None);
     }
     #[test]
     fn captive_probes_redirect_only_on_setup_ap() {

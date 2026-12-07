@@ -1,13 +1,12 @@
 //! Offline IANA timezone rules, plus explicit DST policy and cached forced offsets.
 #[path = "timezone_posix.rs"]
 mod posix;
-use chrono::{DateTime, TimeZone as _, Utc};
-use chrono_tz::{OffsetComponents, Tz};
 use heapless::String;
 pub use posix::{Calendar, calendar, days};
 use serde::{Deserialize, Serialize};
 
-pub const NAMES_JSON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/timezones.json"));
+/// The timezone names as a JSON array, gzip-compressed.
+pub const NAMES_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/timezones.json.gz"));
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DstMode {
@@ -16,32 +15,48 @@ pub enum DstMode {
     On,
     Off,
 }
+/// One IANA zone's offsets inside the baked window (see build.rs): the offsets at its
+/// start, then each change as (UTC second, standard offset, DST offset).
+#[derive(Debug)]
+pub struct Schedule {
+    first: (i32, i32),
+    changes: &'static [(i64, i32, i32)],
+}
+include!(concat!(env!("OUT_DIR"), "/zones.rs"));
+static UTC: Schedule = Schedule {
+    first: (0, 0),
+    changes: &[],
+};
 #[derive(Clone, Copy, Debug)]
 pub enum Timezone {
-    Iana(Tz),
+    Iana(&'static Schedule),
     Posix(posix::Timezone),
 }
 impl Default for Timezone {
     fn default() -> Self {
-        Self::Iana(chrono_tz::UTC)
+        Self::Iana(&UTC)
     }
+}
+/// Whether `name` is one of the IANA zones built in.
+pub fn is_iana(name: &str) -> bool {
+    ZONES
+        .binary_search_by(|(zone, _)| (*zone).cmp(name))
+        .is_ok()
 }
 impl Timezone {
     pub fn parse(name: &str) -> Option<Self> {
-        name.parse::<Tz>()
+        ZONES
+            .binary_search_by(|(zone, _)| (*zone).cmp(name))
             .ok()
-            .map(Self::Iana)
+            .map(|i| Self::Iana(&SCHEDULES[ZONES[i].1 as usize]))
             .or_else(|| posix::Timezone::parse(name).map(Self::Posix))
     }
-    fn components(zone: Tz, epoch: i64) -> (i32, i32) {
-        let Some(utc) = DateTime::<Utc>::from_timestamp(epoch, 0) else {
-            return (0, 0);
-        };
-        let offset = zone.offset_from_utc_datetime(&utc.naive_utc());
-        (
-            offset.base_utc_offset().num_seconds() as i32,
-            offset.dst_offset().num_seconds() as i32,
-        )
+    /// (standard offset, DST offset) in seconds at `epoch`.
+    fn components(zone: &Schedule, epoch: i64) -> (i32, i32) {
+        // The last change at or before `epoch`, else the window's first offsets.
+        let n = zone.changes.partition_point(|(t, ..)| *t <= epoch);
+        n.checked_sub(1)
+            .map_or(zone.first, |i| (zone.changes[i].1, zone.changes[i].2))
     }
     pub fn local(self, epoch: i64) -> Calendar {
         match self {
@@ -142,6 +157,28 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn baked_schedules_match_the_iana_data_across_the_window() {
+        use chrono::TimeZone as _;
+        use chrono_tz::OffsetComponents;
+        // Every zone, every 7 hours from 2024 to 2050, plus either side of the window.
+        for &(name, index) in ZONES {
+            let tz: chrono_tz::Tz = name.parse().unwrap();
+            let schedule = &SCHEDULES[index as usize];
+            let mut t = 1_704_067_200;
+            while t < 2_524_608_000 {
+                let o = tz.offset_from_utc_datetime(
+                    &chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc(),
+                );
+                let want = (
+                    o.base_utc_offset().num_seconds() as i32,
+                    o.dst_offset().num_seconds() as i32,
+                );
+                assert_eq!(Timezone::components(schedule, t), want, "{name} at {t}");
+                t += 7 * 3600;
+            }
+        }
+    }
     #[test]
     fn iana_and_dst_override() {
         let tz = Timezone::parse("Europe/Tallinn").unwrap();

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nixie setup</title>
+    <!-- The setup network's page: Wi-Fi only, in four requests (this page, style.css,
+         wifi.js, setup.js), within the setup network's four connection handlers. -->
+    <link rel="stylesheet" href="/style.css" />
+    <!-- No icon request: it would be a fifth connection. -->
+    <link rel="icon" href="data:," />
+  </head>
+  <body class="setup">
+    <h1>Nixie clock setup</h1>
+    <p class="hint">
+      Choose your Wi-Fi network. Once the clock has joined it, the full settings open from the
+      clock's address on that network.
+    </p>
+    <form id="wifi-settings" action="/setup/wifi" method="post">
+      <div id="wifi-networks" hidden>
+        <div class="wifi-list-head">
+          <span id="wifi-network-label">Wi-Fi network</span
+          ><button id="wifi-scan" type="button" class="secondary">Scan</button>
+        </div>
+        <div
+          id="wifi-network"
+          class="wifi-list"
+          role="radiogroup"
+          aria-labelledby="wifi-network-label"
+        ></div>
+        <p id="wifi-scan-status" class="hint" role="status"></p>
+      </div>
+      <details id="wifi-manual" open>
+        <summary>Hidden network / enter name</summary>
+        <label for="wifi-ssid">Network name (SSID)</label
+        ><input id="wifi-ssid" name="ssid" maxlength="32" autocomplete="off" />
+      </details>
+      <label for="wifi-password">Password</label
+      ><input
+        id="wifi-password"
+        name="password"
+        type="password"
+        maxlength="63"
+        autocomplete="current-password"
+      /><button type="submit">Connect</button>
+      <p id="wifi-message" role="status"></p>
+      <p id="wifi-join" role="status"></p>
+    </form>
+    <p class="hint" id="form-hint">Leave the password empty for an open network.</p>
+    <section id="progress" hidden aria-live="polite">
+      <ol>
+        <li data-step="saved">Settings saved</li>
+        <li data-step="connecting">Connecting to <b id="progress-ssid">your network</b></li>
+        <li data-step="addressing">Getting an address</li>
+        <li data-step="joined">Connected</li>
+      </ol>
+      <p id="progress-detail"></p>
+      <button id="progress-back" type="button" class="secondary">Change network or password</button>
+    </section>
+    <script src="/wifi.js"></script>
+    <script src="/setup.js"></script>
+  </body>
+</html>

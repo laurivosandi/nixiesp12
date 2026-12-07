@@ -3,6 +3,7 @@
 import concurrent.futures
 import datetime
 import http.client
+import gzip
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,8 @@ def main():
             response = error
         with response:
             body = response.read()
+            if response.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
             assert response.status == expected, (response.status, body)
             return json.loads(body) if path.startswith("/api/") else body
 
@@ -110,7 +113,7 @@ def main():
                         else None
                     )
                 )
-                assert s["display"]["frame"]["digits"] == "   240"
+                assert s["display"]["frame"]["digits"] == "   24 "
                 assert s["display"]["frame"]["negative"]
                 assert s["display"]["frame"]["colons"] == 6
                 request("/api/config", {**c, "hour_format": 0}, 400)
@@ -189,7 +192,7 @@ def main():
                 for line in (temp / "frames.jsonl").read_text().splitlines():
                     plan = json.loads(line)
                     phases = plan["phases"][: plan["len"]]
-                    assert phases[-1]["until_us"] == 4608
+                    assert phases[-1]["until_us"] == 9216
             finally:
                 for connection, response in streams:
                     response.close()

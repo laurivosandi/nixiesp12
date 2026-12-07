@@ -124,7 +124,7 @@ async fn main() {
     let mut io = tls;
     let mut body = [0u8; weather::BODY_LIMIT];
     let n = weather::read_response(&mut io, &mut body).await.unwrap();
-    let reading = weather::parse(&body[..n], &c, epoch as i64, 0).unwrap();
+    let (reading, _) = weather::parse(&body[..n], &c, epoch as i64, 0).unwrap();
     println!(
         "Embedded TLS verified; body {n} bytes; Keila temperature {}.{:02} C",
         reading.value_centi / 100,

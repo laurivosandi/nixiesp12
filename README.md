@@ -4,14 +4,14 @@
 
 Yet another Nixie clock project!
 
-The current [Rust firmware](firmware/esp32c3-rust/README.md) runs the same clock application and web UI on Linux and ESP32-C3, with Wi-Fi provisioning, Time/Date/Weather rotations, diagnostics and OTA updates.
+The current [Rust firmware](firmware/esp32c3-rust/README.md) runs on an ESP32-C3 (LilyGO T-01C3) and serves a web UI for Wi-Fi setup, Time/Date/Weather rotations, diagnostics and OTA updates.
 
 Some highlights:
 
 * K155ID1 driven IN-12A or IN-12B tubes for hour, minute, seconds. Use 36k resistors on these tubes.
 * BS108 driven IN-6 or [similar 4*10mm neon bulbs](https://www.aliexpress.com/item/32344955038.html?spm=a2g0s.9042311.0.0.6ab14c4dCxpPZ0) for digit separation. Use 270k resistors on these bulbs.
 * 74HC595 for serial to parallel conversion
-* ESP8266 for time synchronization. Use 1k resistors for pull-up.
+* ESP-01 socket for the Wi-Fi module: originally an ESP8266 ESP-01, now a LilyGO T-01C3 (ESP32-C3), a drop-in replacement. Use 1k resistors for pull-up.
 * LM1117-3.3V and LM1117-5V regulators for logic power supply
 * No tube step up converter on-board, pin headers for connecting
   <a href="http://www.ebay.com/itm/DC-5V-12V-to-170V-DC-High-Voltage-NIXIE-Power-Supply-Module-PSU-NIXIE-TUBE-ERA-/322511957768?hash=item4b1735ef08">third party power supply</a>
@@ -24,30 +24,25 @@ Some KiCad screenshots:
 
 ## Firmware
 
-Run locally:
+The [Rust firmware](firmware/esp32c3-rust/README.md) covers building, flashing over USB or OTA,
+Wi-Fi setup, monitoring and development. To try the web UI without a board:
 
 ```sh
 cd firmware/esp32c3-rust
 cargo run -p clock-host --locked
 ```
 
-Tagged [releases](https://github.com/laurivosandi/nixiesp12/releases) publish `nixiesp12-esp32c3-rust.bin`, a complete image to flash at `0x0` over USB. Release images have OTA disabled because a published binary cannot hold a private token; build locally for OTA.
+and open <http://127.0.0.1:8080>. Tagged [releases](https://github.com/laurivosandi/nixiesp12/releases)
+publish `nixiesp12-esp32c3-rust.bin`, a complete image to flash at `0x0` over USB.
 
-Open <http://127.0.0.1:8080>. Build and package the ESP32-C3 image with `make image` in the same directory. The [firmware README](firmware/esp32c3-rust/README.md) documents the pinned toolchain, flashing, OTA token, metrics, APIs and checks.
-
-For the board with a UART/PROG toggle, select **PROG** and reset before flashing:
-
-```sh
-python3 tools/flash.py --port /dev/ttyUSB0 --before no_reset
-```
-
-Then select **UART** and reset. On first boot, join **Nixie-XXXXXX** with password **nixieclock** and open <http://192.168.4.1>, or use the phone's Wi-Fi sign-in prompt. Scan and select the home Wi-Fi network. Subsequent application updates can use OTA.
+Further reading: [technical reference](docs/firmware.md) and
+[design history](docs/design-history.md).
 
 ## Assembly tips
 
 Some cheap 1117V regulators don't offer short circuit protection
 and once blown pass through input voltage,
-make sure you get ones with protection otherwise you can fry ESP8266
+make sure you get ones with protection otherwise you can fry the Wi-Fi module
 or serial-to-parallel chips.
 
 Once the PCB is milled or etched make sure you clean the 180V rails thoroughly,

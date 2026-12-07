@@ -68,12 +68,55 @@ def main():
                     raise
                 time.sleep(0.25)
 
-    try:
-        request(
-            "/api/ota/start", {"size": len(image), "image_sha256": image[-32:].hex()}
+    def status():
+        req = urllib.request.Request(
+            base + "/api/ota/status", headers={"Authorization": f"Bearer {token}"}
         )
-        for offset in range(0, len(image), 2048):
-            request("/api/ota/chunk", image[offset : offset + 2048], offset)
+        with opener.open(req, timeout=10) as response:
+            return json.load(response)
+
+    def resume_offset():
+        """Where an unfinished upload of this image stands on the clock, else None.
+
+        Only the size is compared: the clock checks the whole image's SHA-256 at the end,
+        so resuming another image of the same size fails there instead of installing it.
+        """
+        state = status()
+        if state.get("active") and state.get("size") == len(image):
+            return state["received"]
+        return None
+
+    try:
+        try:
+            request(
+                "/api/ota/start",
+                {"size": len(image), "image_sha256": image[-32:].hex()},
+            )
+            offset = 0
+        except urllib.error.HTTPError as error:
+            offset = resume_offset()
+            if error.code != 400 or offset is None:
+                raise
+            print(f"Resuming an unfinished upload at {offset * 100 // len(image)}%")
+        # A dropped connection (weak signal, a reset) resumes where the clock got to.
+        failures = 0
+        while offset < len(image):
+            try:
+                request("/api/ota/chunk", image[offset : offset + 2048], offset)
+            except (OSError, ValueError) as error:
+                if isinstance(error, urllib.error.HTTPError) and error.code != 400:
+                    raise
+                failures += 1
+                if failures > 10:
+                    raise
+                time.sleep(min(2 * failures, 10))
+                resumed = resume_offset()
+                if resumed is None:
+                    raise
+                print(f"Connection dropped ({error}); resuming at {resumed * 100 // len(image)}%")
+                offset = resumed
+                continue
+            offset += 2048
             if offset % (128 * 1024) == 0:
                 print(f"{offset * 100 // len(image)}%", flush=True)
         request("/api/ota/finish", {})
